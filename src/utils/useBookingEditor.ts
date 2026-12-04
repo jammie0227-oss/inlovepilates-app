@@ -14,7 +14,7 @@ export type ExecuteReschedule = (
   newLessonType?: '1v1' | '1v2',
   autoSwaps?: BookingEditConfirmPayload['autoSwaps'],
   postpone?: boolean,
-) => string | undefined;
+) => string | undefined | Promise<string | undefined>;
 
 /**
  * 變更 / 取消預約的共用開關與寫入流程（排班總覽、個人課表、學員詳情頁）。
@@ -31,8 +31,8 @@ export function useBookingEditor(execute: ExecuteReschedule) {
       booking: editing?.booking ?? null,
       cancelOnly: !!editing?.cancelOnly,
       onClose: close,
-      onConfirm: (p: BookingEditConfirmPayload) => {
-        const error = execute(
+      onConfirm: async (p: BookingEditConfirmPayload) => {
+        const error = await execute(
           p.bookingId, p.date, p.hour, p.min, p.roomType, p.isCancel, p.lessonType, p.autoSwaps, p.postpone,
         );
         if (!error) close();

@@ -3,6 +3,7 @@ import { PenTool, X, RotateCcw, Check } from 'lucide-react';
 import { classifyBookingLifecycle, formatLessonRange, getBookingOutcome, getProcessedInfo, getSignatureWindowStatus, isPendingApproval, REVIEW_TAG } from '../utils/bookingRules';
 import { RoomDot } from './RoomDot';
 import { systemAlert } from '../utils/systemAlert';
+import { resolveSignatureUrl } from '../lib/supabaseData';
 
 // ==========================================
 // 0. 手寫畫布元件 (內嵌供 CanvasPadModal 使用)
@@ -202,8 +203,8 @@ export function BookingStatusBadge({ booking: b, onZoomSignature, showLessonStat
         <span className="text-[10px] text-slate-500 font-mono whitespace-nowrap">（{processed.time}）</span>
       )}
 
-      {/* 簽名筆跡縮圖 (僅在有手寫筆跡且傳入縮放 callback 時呈現) */}
-      {b.signatureData?.startsWith('data:image') && onZoomSignature && (
+      {/* 簽名筆跡縮圖：簽名檔存在私有 Storage，載入時帶暫時簽名網址；較舊的紀錄點擊時才向 Storage 換取網址 */}
+      {onZoomSignature && b.signatureData && (
         <div
           onClick={(e) => {
             e.stopPropagation();
@@ -214,6 +215,20 @@ export function BookingStatusBadge({ booking: b, onZoomSignature, showLessonStat
         >
           <img src={b.signatureData} alt="簽名" className="h-4 w-10 object-contain" />
         </div>
+      )}
+      {onZoomSignature && !b.signatureData && b.signaturePath && (
+        <button
+          type="button"
+          onClick={async (e) => {
+            e.stopPropagation();
+            const url = await resolveSignatureUrl(b.signaturePath!);
+            if (url) onZoomSignature({ url, time: b.signedAt || '' });
+            else systemAlert('無法載入簽名檔，請稍後再試');
+          }}
+          className="border border-emerald-300 rounded px-1.5 py-0.5 bg-white text-[10px] font-bold text-emerald-700 hover:bg-emerald-50 transition shadow-2xs"
+        >
+          檢視簽名
+        </button>
       )}
     </div>
   );

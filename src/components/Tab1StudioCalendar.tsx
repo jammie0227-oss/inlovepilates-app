@@ -1,8 +1,8 @@
 'use client';
 import React, { useState, useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Lock, AlertTriangle } from 'lucide-react';
-import { formatTimeStr, formatDateWithDay, getDayOfWeek } from '../mockData';
-import { TeacherProfile, BookingItem, StudentItem } from '../mockData';
+import { formatTimeStr, formatDateWithDay, getDayOfWeek } from '../constants';
+import { TeacherProfile, BookingItem, StudentItem } from '../constants';
 import type { PriorityGrid } from '../types';
 import { getStudentBookingPreset, DAY_HOURS, isSlotReleased, isActionableBooking, isPendingApproval, REVIEW_TAG } from '../utils/bookingRules';
 import { useCalendarAutoScroll } from '../utils/useCalendarAutoScroll';

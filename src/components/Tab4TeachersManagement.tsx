@@ -1,9 +1,8 @@
 'use client';
-import { genId } from '../utils/id';
 import React, { useState, useMemo } from 'react';
 import { Users, FileSpreadsheet, ChevronDown, ChevronUp, Mail, ArrowLeft, Edit3, X, UserPlus, Check, Lock } from 'lucide-react';
 import { BookingStatusBadge } from './SignatureModals';
-import { PRESET_COLORS, formatTimeStr, formatDateWithDay } from '../mockData';
+import { PRESET_COLORS, formatTimeStr, formatDateWithDay } from '../constants';
 import { deriveMonthKeys, deriveTeacherMonthKeys, formatMonthKey, calculateTeacherMonthlyStats, sumTeacherMonthStats, filterMonthBookings, monthKeyOf, compareByStart, REVIEW_TAG } from '../utils/bookingRules';
 import type { TeacherMonthStats } from '../utils/bookingRules';
 import type { TeacherProfile } from '../types';
@@ -72,7 +71,8 @@ export default function Tab4TeachersManagement({
   userRole, 
   currentUserId, 
   teachers, 
-  setTeachers, 
+  onUpdateTeacher, 
+  onInviteTeacher, 
   bookings, 
   today,
   priorityGrid,
@@ -143,35 +143,27 @@ export default function Tab4TeachersManagement({
     showToast(`已匯出 ${formatMonthKey(selectedMonth)} 統計表 CSV`);
   };
 
-  // 儲存新增老師
-  const handleSaveTeacher = () => {
+  // 儲存新增老師：建立老師資料（狀態「已邀請」）並寄出邀請信，老師設定密碼後才會開通
+  const [savingTeacher, setSavingTeacher] = useState(false);
+  const handleSaveTeacher = async () => {
+    if (savingTeacher) return;
     if (!newTeacherName.trim()) return systemAlert('請輸入老師姓名');
+    if (!newTeacherEmail.trim()) return systemAlert('請輸入老師 Email（用於寄送邀請信）');
     const selectedColor = PRESET_COLORS[newTeacherColorIndex] || PRESET_COLORS[0];
     
     if (usedColorsSet.has(selectedColor.color)) {
       return systemAlert('該代表色已被其他活躍老師使用，請挑選其他顏色以利課表辨識！');
     }
 
-    const newId = genId('t');
-    const newTeacherProfile = {
-      id: newId,
-      name: newTeacherName,
-      email: newTeacherEmail || `${newTeacherName.toLowerCase()}@inlovepilates.com`,
-      phone: newTeacherPhone || '未提供',
-      color: selectedColor.color,
-      bgLight: selectedColor.bgLight,
-      border: selectedColor.border,
-      text: selectedColor.text,
-      priorityText: '',
-      isActive: true
-    };
-
-    setTeachers((prev: any) => ({
-      ...prev,
-      [newId]: newTeacherProfile
-    }));
-
-    showToast(`成功建立老師帳號 [${newTeacherName}]！`);
+    setSavingTeacher(true);
+    const ok = await onInviteTeacher({
+      name: newTeacherName.trim(),
+      email: newTeacherEmail.trim(),
+      phone: newTeacherPhone.trim() || undefined,
+      colorId: selectedColor.id,
+    });
+    setSavingTeacher(false);
+    if (!ok) return;
     setNewTeacherName('');
     setNewTeacherEmail('');
     setNewTeacherPhone('');
@@ -312,7 +304,7 @@ export default function Tab4TeachersManagement({
 
           <div className="space-y-2 text-xs">
             {activeTeachers.map((t: any) => {
-              const isDaisy = t.id === 't-daisy';
+              const isDaisy = t.role === 'admin';
 
               return (
                 <div key={t.id} className="p-3 border border-slate-200 rounded-xl hover:border-rose-200 transition bg-white relative shadow-2xs">
@@ -349,8 +341,7 @@ export default function Tab4TeachersManagement({
                       <button
                         onClick={(e) => { 
                           e.stopPropagation(); 
-                          setTeachers((prev: any) => ({ ...prev, [t.id]: { ...prev[t.id], isActive: false } })); 
-                          showToast(`${t.name} 老師已移至封存`); 
+                          onUpdateTeacher(t.id, { status: 'archived' }, `${t.name} 老師已移至封存`); 
                         }}
                         className="text-[10px] px-2.5 py-1 rounded-full font-bold bg-slate-100 text-slate-500 hover:bg-slate-200 transition shadow-2xs"
                       >
@@ -380,12 +371,8 @@ export default function Tab4TeachersManagement({
                               type="button"
                               disabled={isColorInUse}
                               onClick={() => {
-                                setTeachers((prev: any) => ({
-                                  ...prev,
-                                  [t.id]: { ...prev[t.id], color: c.color, bgLight: c.bgLight, border: c.border, text: c.text }
-                                }));
+                                onUpdateTeacher(t.id, { colorId: c.id }, `已更新 ${t.name} 之代表色為 ${c.name}`);
                                 setColorPickerTarget(null);
-                                showToast(`已更新 ${t.name} 之代表色為 ${c.name}`);
                               }}
                               className={`w-7 h-7 rounded-full ${c.color} border border-slate-200/80 flex items-center justify-center transition relative ${
                                 isColorInUse 
@@ -428,8 +415,7 @@ export default function Tab4TeachersManagement({
                     <span className="font-bold text-slate-600">{t.name}</span>
                     <button
                       onClick={() => { 
-                        setTeachers((prev: any) => ({ ...prev, [t.id]: { ...prev[t.id], isActive: true } })); 
-                        showToast(`${t.name} 老師已重新啟用`); 
+                        onUpdateTeacher(t.id, { status: 'active' }, `${t.name} 老師已重新啟用`); 
                       }}
                       className="text-[10px] bg-emerald-100 text-emerald-700 px-2.5 py-1 rounded-full font-bold hover:bg-emerald-200 transition shadow-2xs"
                     >
@@ -558,6 +544,30 @@ export default function Tab4TeachersManagement({
 // ==========================================
 export function TeacherDetailView({ teacher, onBack, onUpdateTeacher, priorityGrid, showToast, bookings = [], today }: any) {
   const [email, setEmail] = useState(teacher.email || '');
+  const [inviting, setInviting] = useState(false);
+  // 呼叫後端 API（auth.admin.inviteUserByEmail）寄送開通邀請信
+  const sendInvite = async () => {
+    if (!teacher.email) return showToast('尚未填寫 Email，請先編輯資料後再寄送');
+    setInviting(true);
+    try {
+      const res = await fetch('/api/teachers/invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: teacher.email,
+          name: teacher.name,
+          phone: teacher.phone && teacher.phone !== '未提供' ? teacher.phone : undefined,
+          colorId: PRESET_COLORS.find(c => c.color === teacher.color)?.id,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      showToast(res.ok ? `已寄送邀請信至 ${teacher.email}` : body.error || '寄送失敗，請稍後再試');
+    } catch {
+      showToast('網路錯誤，邀請信未寄出');
+    } finally {
+      setInviting(false);
+    }
+  };
   const [phone, setPhone] = useState(teacher.phone);
   const [isEditingInfo, setIsEditingInfo] = useState(false);
   const [expandStats, setExpandStats] = useState(false);
@@ -606,7 +616,7 @@ export function TeacherDetailView({ teacher, onBack, onUpdateTeacher, priorityGr
               <input type="text" value={phone} onChange={e=>setPhone(e.target.value)} className="w-full border border-slate-200 rounded-xl p-2.5 mt-1 outline-none font-bold text-slate-800 focus:ring-1 focus:ring-rose-400 transition shadow-2xs"/>
             </div>
             <div className="pt-2">
-              <button onClick={() => { onUpdateTeacher({ ...teacher, email, phone }); setIsEditingInfo(false); showToast('已儲存老師資料變更'); }} className="w-full bg-slate-800 hover:bg-slate-700 transition text-white font-bold px-4 py-2.5 rounded-xl shadow-xs">
+              <button onClick={() => { onUpdateTeacher({ ...teacher, email, phone }); setIsEditingInfo(false); }} className="w-full bg-slate-800 hover:bg-slate-700 transition text-white font-bold px-4 py-2.5 rounded-xl shadow-xs">
                 儲存變更
               </button>
             </div>
@@ -624,8 +634,8 @@ export function TeacherDetailView({ teacher, onBack, onUpdateTeacher, priorityGr
         )}
         
         <div className="pt-2 border-t border-slate-100">
-          <button onClick={() => showToast(teacher.email ? '已記錄老師資料，將於 Supabase Auth 串接後啟用信件開通' : '尚未填寫 Email，請先編輯資料後再寄送')} className="w-full bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 py-2.5 rounded-xl font-bold flex items-center justify-center gap-1 transition shadow-2xs">
-            <Mail className="w-4 h-4" /> 寄送邀請信
+          <button disabled={inviting} onClick={sendInvite} className="w-full disabled:opacity-60 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 py-2.5 rounded-xl font-bold flex items-center justify-center gap-1 transition shadow-2xs">
+            <Mail className="w-4 h-4" /> {inviting ? '寄送中…' : '寄送邀請信'}
           </button>
         </div>
       </div>

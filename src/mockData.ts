@@ -1,7 +1,7 @@
 import { genId } from './utils/id';
 import type {
-  TeacherProfile, PresetColor, StudentRule, PurchaseRecord, StudentItem,
-  BookingItem, ReviewItem, AuditLogItem, ConflictCheckResult, ScheduleEngineResult,
+  TeacherProfile, PresetColor, StudentRule, StudentItem,
+  BookingItem, ReviewItem, AuditLogItem, ScheduleEngineResult,
   PriorityGrid,
 } from './types';
 export * from './types';
@@ -296,10 +296,10 @@ export class ScheduleEngine {
     const dayNameToNum: Record<string, number> = { '日': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6 };
     const newRecords: BookingItem[] = [];
     const skippedReasons: string[] = [];
-    const suggestedRoomSwaps: any[] = [];
+    const suggestedRoomSwaps: NonNullable<ScheduleEngineResult['suggestedRoomSwaps']> = [];
     let hitHorizonLimit = false;
 
-    let currentCursor = parseLocalDate(effectiveStartDate);
+    const currentCursor = parseLocalDate(effectiveStartDate);
     let weeksCount = 0;
 
     // 管理員不受 16 週／90 天限制（安全上限 104 週 = 2 年）；一般老師受 90 天規則限制
@@ -488,7 +488,7 @@ export class ScheduleEngine {
     if (validSlots.length === 0) return { postponedBooking: null };
 
     const dayNameToNum: Record<string, number> = { '日': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6 };
-    let cursor = new Date(searchStartDate);
+    const cursor = new Date(searchStartDate);
 
     while (cursor <= limitDate) {
       const dateStr = formatLocalDate(cursor);

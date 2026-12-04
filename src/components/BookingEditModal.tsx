@@ -1,7 +1,7 @@
 'use client';
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
-import { formatTimeStr, formatDateWithDay } from '../mockData';
+import { formatTimeStr, formatDateWithDay } from '../constants';
 import type { StudentItem, TeacherProfile } from '../types';
 import {
   BUSINESS_MINUTES,
@@ -47,7 +47,7 @@ interface BookingEditModalProps {
   currentUserId: string;
   onClose: () => void;
   /** 寫入失敗時回傳錯誤訊息（顯示於彈窗內、彈窗保持開啟） */
-  onConfirm: (payload: BookingEditConfirmPayload) => string | undefined;
+  onConfirm: (payload: BookingEditConfirmPayload) => string | undefined | Promise<string | undefined>;
 }
 
 const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
@@ -132,9 +132,11 @@ function BookingEditDialog({
     setRoom(getDefaultRoomForSchedule(booking.teacherId, next));
   };
 
-  const handleConfirmChange = () => {
-    if (!canChange) return;
-    const error = onConfirm({
+  const [busy, setBusy] = useState(false);
+  const handleConfirmChange = async () => {
+    if (!canChange || busy) return;
+    setBusy(true);
+    const error = await onConfirm({
       bookingId: booking.id,
       date,
       hour: newHour,
@@ -144,6 +146,7 @@ function BookingEditDialog({
       isCancel: false,
       autoSwaps: check?.autoSwaps.length ? check.autoSwaps : undefined,
     });
+    setBusy(false);
     setSubmitError(error ? { form: formKey, message: error } : null);
     // 教室被系統導正且沒有讓位：完成後另以彈窗告知（有讓位時由完成提示說明）
     const notice = check?.notices[0];
