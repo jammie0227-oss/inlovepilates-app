@@ -5,10 +5,9 @@ import { Plus, Edit3, Clock, ZoomIn, X, History, CreditCard, Sparkles, FileText,
 import { 
   formatTimeStr, 
   getExactTimestamp, 
-  ScheduleEngine, 
   formatDateWithDay, 
   ScheduleEngineResult 
-} from '../mockData';
+} from '../constants';
 
 import { CanvasPad, CanvasPadModal, SignatureZoomModal } from './SignatureModals';
 import BookingRecordCard from './BookingRecordCard';
@@ -21,7 +20,7 @@ import { systemAlert, systemConfirm } from '../utils/systemAlert';
 import { useNow } from '../utils/useToday';
 
 export default function StudentDetailView({ 
-  today,student, onBack, bookings, onUpdateStudent, onPurchase, onSign, onUpdateBookingNote, onAddBookings, onExecuteReschedule, openGlobalBooking, onClearUpcoming, showToast, addLog, currentUserId, teachers, userRole,
+  today,student, onBack, bookings, onUpdateStudent, onPurchase, onSign, onUpdateBookingNote, onAutoSchedule, onExecuteReschedule, openGlobalBooking, onClearUpcoming, showToast, currentUserId, teachers, userRole,
   students, priorityGrid, onSettle,
   externalBuyModalOpen, setExternalBuyModalOpen
 }: any) {
@@ -83,12 +82,13 @@ export default function StudentDetailView({
     });
   };
 
-  const handleSaveRules = () => {
+  const handleSaveRules = async () => {
     if (!ruleDraft) return;
     const rules = ruleDraft.noRegularRule ? [] : ruleDraft.rules;
     // 兩個課程類別欄位一起更新，新增預約彈窗的預設值才會跟著排課規則
     const lessonType = rules[0]?.lessonType || student.defaultLessonType || '1v1';
-    onUpdateStudent({
+    // 與同老師其他學員規則重疊時，父層會跳出確認；使用者取消（或儲存失敗）則保留編輯視窗
+    const saved = await onUpdateStudent({
       id: student.id,
       rules,
       defaultLessonType: lessonType,
@@ -96,102 +96,54 @@ export default function StudentDetailView({
       noRegularRule: ruleDraft.noRegularRule,
       autoRescheduleOnCancel: ruleDraft.autoRescheduleOnCancel,
     });
+    if (saved === false) return;
     setRuleDraft(null);
     showToast('排課時段規則已更新儲存');
   };
 
-  // 續課簽署確認
-  const handleConfirmPurchase = (studentSignUrl: string) => {
-    const newPurchase = {
-      id: genId('p'),
-      date: todayStr,
+  // 續課簽署確認：簽名上傳私有 Storage、購課與堂數寫入由 RPC 在同一交易完成
+  const [purchasing, setPurchasing] = useState(false);
+  const handleConfirmPurchase = async (studentSignUrl: string) => {
+    if (purchasing) return;
+    setPurchasing(true);
+    const ok = await onPurchase(student.id, {
       credits: Number(buyCredits),
       price: Number(buyPrice),
-      teacherName: teachers[currentUserId]?.name || 'Daisy',
-      studentName: student.name,
-      studentSign: studentSignUrl,
-      signedAt: getExactTimestamp()
-    };
-
-    const updatedCredits = student.credits + Number(buyCredits);
-    // 以函數式更新增加堂數並附加購課紀錄，避免用過期的 student 快照覆蓋其他堂數異動
-    onPurchase(student.id, newPurchase);
-
-    addLog(
-      `購課簽約：[${student.name}] 購買 ${buyCredits} 堂 (NT$ ${buyPrice.toLocaleString()}) · 堂數由 ${student.credits} 堂 ➔ 增為 ${updatedCredits} 堂 · 承辦：${teachers[currentUserId]?.name || 'Daisy'}`, 
-      '購課', 
-      'normal', 
-      student.name,
-      currentUserId,
-      undefined,
-      updatedCredits,
-      teachers[currentUserId]?.name || 'Daisy'
-    );
-    closeBuyModal();
-    showToast(`續課成功！已增加 ${buyCredits} 堂，目前剩餘 ${updatedCredits} 堂`);
+      signatureDataUrl: studentSignUrl,
+    });
+    setPurchasing(false);
+    if (ok) closeBuyModal();
   };
 
-  // 試算兩種排課方式（僅在彈窗開啟時，不寫入資料）：90 天上限與需送審堂數直接顯示於彈窗內
-  const schedulePreview = useMemo(() => {
-    const none = { horizonWarning: false, append_remaining: 0, replace_future: 0 };
-    if (!autoScheduleOpen || student.credits <= 0) return none;
-    try {
-      const engine = new ScheduleEngine(bookings, teachers, Object.fromEntries([[student.id, student]]));
-      const run = (mode: 'append_remaining' | 'replace_future') => engine.generateSchedule({
-        sid: student.id, sName: student.name, teacherId: student.teacherId,
-        credits: student.credits, slots: student.rules, startFromDate: todayStr, todayStr,
-        priorityGrid: priorityGrid || {},
-        userRole, mode, maxWeeksLimit: 16,
-        targetCount: mode === 'append_remaining' ? stats.availableToSchedule : stats.replaceTotal
-      });
-      const append = run('append_remaining');
-      const replace = run('replace_future');
-      return {
-        horizonWarning: userRole !== 'admin' && (!!append.hitHorizonLimit || !!replace.hitHorizonLimit),
-        append_remaining: append.nonPriorityCount ?? 0,
-        replace_future: replace.nonPriorityCount ?? 0,
-      };
-    } catch { return none; }
-  }, [autoScheduleOpen, userRole, student, bookings, teachers, todayStr, priorityGrid, stats.availableToSchedule, stats.replaceTotal]);
+  // 兩種排課方式的試算已由伺服器端 rpc_auto_schedule_student 負責，彈窗僅顯示一般提醒
+  const schedulePreview = { horizonWarning: userRole !== 'admin', append_remaining: 0, replace_future: 0 };
 
-  // 執行自動排課（支援模式：'append_remaining' 接續排課 或 'replace_future' 重整未來）
-  const handleRunAutoSchedule = (mode: 'append_remaining' | 'replace_future', startFromToday: boolean = true) => {
+  // 執行自動排課（'append_remaining' 接續排課 → continue；'replace_future' 全部重新排課 → restart）
+  const [scheduling, setScheduling] = useState(false);
+  // 'date' 從指定日期（預設帶入規則起始排課日，未改動時沿用各規則自己的起始日）| 'today' 從今天
+  const [startChoice, setStartChoice] = useState<'date' | 'today'>('date');
+  const [customStart, setCustomStart] = useState('');
+  const ruleStartDefault = (() => {
+    const ds = (student.rules || []).filter((r: any) => r.freq !== '不固定' && r.startDate).map((r: any) => r.startDate as string).sort();
+    return ds.length && ds[0] > today ? ds[0] : today;
+  })();
+  const pickedStart = customStart || ruleStartDefault;
+  const handleRunAutoSchedule = async (mode: 'append_remaining' | 'replace_future') => {
+    if (scheduling) return;
     if (student.credits <= 0) return systemAlert('學員剩餘堂數不足，請先購買續課');
-
-    const engine = new ScheduleEngine(
-      bookings, 
-      teachers, 
-      Object.fromEntries([[student.id, student]])
-    );
-
-    const baseReDate = startFromToday ? todayStr : (student.rules[0]?.startDate || todayStr);
-
-    const result = engine.generateSchedule({
-      sid: student.id,
-      sName: student.name,
-      teacherId: student.teacherId,
-      credits: student.credits,
-      slots: student.rules,
-      startFromDate: baseReDate,
-      todayStr,
-      priorityGrid: priorityGrid || {},
-      userRole,
-      mode,
-      maxWeeksLimit: 16,
-      targetCount: mode === 'append_remaining' ? stats.availableToSchedule : stats.replaceTotal
-    });
-
-    // 一堂都排不進時不套用，避免「全部重新排課」只清掉既有預排
-    if (result.success && result.newRecords.length > 0) {
-      // 依據引擎判斷，保留安全保護區（已簽到、已逾期、已取消），僅替換或追加純預約
-      const cleanBookings = bookings.filter((b: any) => !result.removedBookingIds.includes(b.id));
-      onAddBookings(result.newRecords, cleanBookings, mode, result.autoSwaps);
+    setScheduling(true);
+    const result = await onAutoSchedule(
+      student.id, mode === 'append_remaining' ? 'continue' : 'restart',
+      startChoice === 'today',
+      // 日期未改動 → null（依各規則的起始排課日）；改過 → 以所選日期統一起排
+      startChoice === 'date' && pickedStart !== ruleStartDefault ? pickedStart : null);
+    setScheduling(false);
+    if (!result) return;
+    if (result.success) {
       setAutoScheduleOpen(false);
       setScheduleResultModal(result);
-
-      // 未排入提醒已直接顯示於「排課完成確認」彈窗內
     } else {
-      systemAlert(result.success ? '沒有任何可排入的時段，原有預排維持不變。' : result.message || '無符合規則之課堂可排入');
+      systemAlert(result.message || '沒有任何可排入的時段，原有預排維持不變。');
     }
   };
 
@@ -637,6 +589,28 @@ export default function StudentDetailView({
                   ⚠️ 場租老師最多只能預約未來 3 個月內的教室，超出日期的剩餘堂數將暫不排入（待日後日期開放再補排）。
                 </div>
               )}
+
+              {/* 起算日選擇：依規則起始排課日 / 從今天開始 */}
+              <div className="space-y-1">
+                <label className="font-bold text-slate-600 block text-[11px]">開始排課日：</label>
+                <label className={`flex items-start gap-2 p-2 rounded-xl border cursor-pointer ${startChoice === 'date' ? 'border-indigo-400 bg-indigo-50' : 'border-slate-200 bg-white'}`}>
+                  <input type="radio" name="auto-schedule-from" checked={startChoice === 'date'} onChange={() => setStartChoice('date')} className="mt-0.5" />
+                  <span className="flex flex-col flex-1">
+                    <span className="font-black text-slate-700 text-[11px]">從指定日期開始</span>
+                    <span className="text-[10px] text-slate-400">預設為排課規則的起始排課日，可自行修改</span>
+                    <input type="date" value={pickedStart} min={today}
+                      onChange={e => { setCustomStart(e.target.value); setStartChoice('date'); }}
+                      className="mt-1.5 w-full border border-slate-200 rounded-lg px-2 py-1 font-mono text-[11px] bg-white" />
+                  </span>
+                </label>
+                <label className={`flex items-start gap-2 p-2 rounded-xl border cursor-pointer ${startChoice === 'today' ? 'border-indigo-400 bg-indigo-50' : 'border-slate-200 bg-white'}`}>
+                  <input type="radio" name="auto-schedule-from" checked={startChoice === 'today'} onChange={() => setStartChoice('today')} className="mt-0.5" />
+                  <span className="flex flex-col">
+                    <span className="font-black text-slate-700 text-[11px]">從今天開始往後排</span>
+                    <span className="text-[10px] text-slate-400">忽略規則的起始排課日，從現在起的下一個時段開始</span>
+                  </span>
+                </label>
+              </div>
 
               <p className="text-slate-500 leading-relaxed text-[11px]">
                 請選擇排課方式：
