@@ -17,7 +17,9 @@ function LoginForm() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(URL_ERRORS[params.get('error') ?? ''] ?? null);
+  const [error, setError] = useState<string | null>(
+    URL_ERRORS[params.get('error') ?? ''] ? `${URL_ERRORS[params.get('error')!]}${params.get('reason') ? `（錯誤代碼：${params.get('reason')}）` : ''}` : null,
+  );
   const [info, setInfo] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
 
@@ -31,7 +33,7 @@ function LoginForm() {
       window.location.replace(`/auth/setup-password${hash}`);
     } else if (h.get('error') || h.get('error_code')) {
       window.history.replaceState(null, '', window.location.pathname);
-      setError(URL_ERRORS.link_invalid);
+      setError(`${URL_ERRORS.link_invalid}（錯誤代碼：${h.get('error_code') ?? h.get('error')}）`);
     }
   }, []);
 

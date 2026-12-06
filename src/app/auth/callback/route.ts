@@ -22,7 +22,8 @@ export async function GET(request: NextRequest) {
 
   // 連結過期 / 已使用：Supabase 會帶 error 參數回來
   if (searchParams.get('error') || searchParams.get('error_code')) {
-    return NextResponse.redirect(`${origin}/login?error=link_invalid`);
+    const reason = searchParams.get('error_code') ?? searchParams.get('error') ?? '';
+    return NextResponse.redirect(`${origin}/login?error=link_invalid&reason=${encodeURIComponent(reason)}`);
   }
   if (!code && !(tokenHash && type)) return NextResponse.redirect(`${origin}${safeNext}`);
 
@@ -50,7 +51,7 @@ export async function GET(request: NextRequest) {
   const { error } = code
     ? await supabase.auth.exchangeCodeForSession(code)
     : await supabase.auth.verifyOtp({ type: type!, token_hash: tokenHash! });
-  if (error) return redirectTo('/login?error=link_invalid');
+  if (error) return redirectTo(`/login?error=link_invalid&reason=${encodeURIComponent(error.code ?? error.message)}`);
 
   const { data: { user } } = await supabase.auth.getUser();
   if (user) {

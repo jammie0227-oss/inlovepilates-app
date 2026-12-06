@@ -1,6 +1,6 @@
 'use client';
 import React, { useState, useMemo } from 'react';
-import { Users, FileSpreadsheet, ChevronDown, ChevronUp, Mail, ArrowLeft, Edit3, X, UserPlus, Check, Lock } from 'lucide-react';
+import { Users, FileSpreadsheet, ChevronDown, ChevronUp, Mail, Link2, ArrowLeft, Edit3, X, UserPlus, Check, Lock } from 'lucide-react';
 import { BookingStatusBadge } from './SignatureModals';
 import { PRESET_COLORS, formatTimeStr, formatDateWithDay } from '../constants';
 import { deriveMonthKeys, deriveTeacherMonthKeys, formatMonthKey, calculateTeacherMonthlyStats, sumTeacherMonthStats, filterMonthBookings, monthKeyOf, compareByStart, REVIEW_TAG } from '../utils/bookingRules';
@@ -569,6 +569,26 @@ export function TeacherDetailView({ teacher, onBack, onUpdateTeacher, priorityGr
       setInviting(false);
     }
   };
+  // 不寄信：產生可直接用 LINE 傳給老師的連結（未開通）或含初始密碼的訊息（已開通），並複製到剪貼簿
+  const [copying, setCopying] = useState(false);
+  const copyInvite = async (mode?: 'reset') => {
+    setCopying(true);
+    try {
+      const res = await fetch('/api/teachers/invite-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ teacherId: teacher.id, mode }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) return showToast(body.error || '產生失敗，請稍後再試');
+      await navigator.clipboard.writeText(body.message);
+      showToast(body.kind === 'password' ? '已複製登入說明（含初始密碼），可直接貼給老師' : mode === 'reset' ? '已複製重設密碼連結，可直接貼給老師' : '已複製邀請連結，可直接貼給老師');
+    } catch {
+      showToast('複製失敗，請稍後再試');
+    } finally {
+      setCopying(false);
+    }
+  };
   const [phone, setPhone] = useState(teacher.phone);
   const [isEditingInfo, setIsEditingInfo] = useState(false);
   const [expandStats, setExpandStats] = useState(false);
@@ -642,6 +662,14 @@ export function TeacherDetailView({ teacher, onBack, onUpdateTeacher, priorityGr
           <button disabled={inviting} onClick={sendInvite} className="w-full disabled:opacity-60 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 py-2.5 rounded-xl font-bold flex items-center justify-center gap-1 transition shadow-2xs">
             <Mail className="w-4 h-4" /> {inviting ? '寄送中…' : '寄送邀請信'}
           </button>
+          <button disabled={copying} onClick={() => copyInvite()} className="mt-2 w-full disabled:opacity-60 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 py-2.5 rounded-xl font-bold flex items-center justify-center gap-1 transition shadow-2xs">
+            <Link2 className="w-4 h-4" /> {copying ? '產生中…' : teacher.status === 'active' ? '複製登入說明（含初始密碼）' : '複製邀請連結'}
+          </button>
+          {teacher.status === 'active' && (
+            <button disabled={copying} onClick={() => copyInvite('reset')} className="mt-2 w-full disabled:opacity-60 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 py-2.5 rounded-xl font-bold flex items-center justify-center gap-1 transition shadow-2xs">
+              <Link2 className="w-4 h-4" /> 老師忘記密碼：複製重設連結
+            </button>
+          )}
         </div>
       </div>
 
