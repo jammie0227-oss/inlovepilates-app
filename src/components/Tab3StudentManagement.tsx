@@ -3,12 +3,10 @@ import { genId } from '../utils/id';
 import React, { useState, useMemo } from 'react';
 import { Plus, X, Sparkles, UserPlus, Copy, Check, ChevronDown, ChevronUp } from 'lucide-react';
 import { 
-  getExactTimestamp, 
-  ScheduleEngine, 
   formatDateWithDay, 
   formatTimeStr, 
   ScheduleEngineResult 
-} from '../mockData';
+} from '../constants';
 
 import { formatStudentSchedule, isArchivedStudent, archiveConfirmMessage, DAY_HOURS, BUSINESS_MINUTES, REVIEW_TAG, calculateStudentStats, getDefaultRoomForSchedule } from '../utils/bookingRules';
 import BookingCheckCard from './BookingCheckCard';
@@ -42,7 +40,7 @@ function ArchiveToggle({ archived, name, onToggle }: { archived: boolean; name: 
 // 1. 第一層：學生管理清單
 // ==========================================
 export default function Tab3StudentManagement({ 
-  today,currentUserId, students, setStudents, onSelectStudent, isCreateModalOpen, setIsCreateModalOpen, onAddBookings, addLog, onSmartBook, showToast, teachers, bookings, onSign,
+  today,currentUserId, students, onSelectStudent, isCreateModalOpen, setIsCreateModalOpen, onCreateStudent, showToast, teachers, bookings, onSign,
   userRole, priorityGrid, checkBooking, onUpdateStudent
 }: any) {
   const now = useNow();
@@ -143,147 +141,45 @@ export default function Tab3StudentManagement({
     else { setSortField(field); setSortDesc(false); }
   };
 
-  // 儲存新增學員（加入防重複送出鎖與隨機熵）
+  // 儲存新增學員：建檔、期初堂數、體驗課預約（與建檔同一交易）與正式學員自動排課都由伺服器端 RPC 完成
   const handleSaveNewStudent = async () => {
     if (isSubmitting) return;
     if (!newStudentName.trim()) return systemAlert('請輸入學員姓名');
 
     setIsSubmitting(true);
-
-    // 附帶隨機熵字串，保證即便在同一毫秒建立，ID 也絕對唯一
-    const newId = genId('s');
-    const studentsMap = Object.fromEntries(students.map((s: any) => [s.id, s]));
-
-    if (createMode === 'trial') {
-      const trialH = parseInt(trialHour, 10);
-      const trialM = parseInt(trialMin, 10);
-
-      // 體驗課走全站統一預約入口（時間限制 / 教室調度 / 衝堂 / 非優先送審）
-      const bookingOk = await onSmartBook(
-        {
-          date: trialDate,
-          startHour: trialH,
-          startMin: trialM,
-          durationMins: 50,
-          teacherId: currentUserId,
-          studentId: newId,
-          studentName: newStudentName,
-          roomType: trialRoom,
-          lessonType: trialLessonType,
-        },
-        { studentOverride: { id: newId, name: newStudentName, credits: 1 }, silentSuccess: true }
-      );
-      if (!bookingOk) {
-        setIsSubmitting(false);
-        return;
-      }
-
-      const trialPurchases = [{
-        id: genId('p-init'),
-        date: trialDate,
-        credits: 1,
-        price: 0,
-        teacherName: teachers[currentUserId]?.name || 'Daisy',
-        studentName: newStudentName,
-        signedAt: getExactTimestamp()
-      }];
-
-      const newTrialStudent = {
-        id: newId,
-        name: newStudentName,
-        phone: newStudentPhone || '未提供',
-        teacherId: currentUserId,
-        note: newStudentNote || '體驗學員',
-        credits: 1,
-        defaultLessonType: trialLessonType,
-        lessonType: trialLessonType,
-        isTrial: true,
-        noRegularRule: true,
-        rules: [],
-        autoRescheduleOnCancel: false,
-        status: 'active' as const,
-        purchases: trialPurchases
-      };
-
-      setStudents((prev: any) => {
-        if (prev.some((s: any) => s.id === newId)) return prev;
-        return [newTrialStudent, ...prev];
-      });
-      addLog?.(`新增體驗學員：${newStudentName}（${trialLessonType}）`, '學員資料', 'gray', newStudentName, currentUserId);
-      showToast(`已建立體驗學員 [${newStudentName}] 並同步排定課堂！`);
-      closeModal();
-    } else {
-      const isNoRegular = schedule.noRegularRule;
-      const newRules = isNoRegular ? [] : schedule.rules;
-      const initialCreditsNum = Number(newInitialCredits) || 0;
-      const initialPurchases = initialCreditsNum > 0 ? [{
-        id: genId('p-init'),
-        date: todayStr,
-        credits: initialCreditsNum,
-        price: 0,
-        teacherName: teachers[currentUserId]?.name || 'Daisy',
-        studentName: newStudentName,
-        signedAt: getExactTimestamp()
-      }] : [];
-
-      const newRegularStudent = {
-        id: newId,
-        name: newStudentName,
-        phone: newStudentPhone || '未提供',
-        teacherId: currentUserId,
-        note: newStudentNote,
-        credits: initialCreditsNum,
-        defaultLessonType: newRules[0]?.lessonType || '1v1',
-        lessonType: newRules[0]?.lessonType || '1v1',
-        isTrial: false,
-        noRegularRule: isNoRegular,
-        rules: newRules,
-        autoRescheduleOnCancel: schedule.autoRescheduleOnCancel,
-        status: 'active' as const,
-        purchases: initialPurchases
-      };
-
-      setStudents((prev: any) => {
-        if (prev.some((s: any) => s.id === newId)) return prev;
-        return [newRegularStudent, ...prev];
-      });
-
-      addLog?.(`新增正式學員：${newStudentName}（初始 ${initialCreditsNum} 堂）`, '學員資料', 'gray', newStudentName, currentUserId);
-
-      if (!isNoRegular && newRegularStudent.credits > 0) {
-        const engine = new ScheduleEngine(bookings, teachers, studentsMap);
-        const result = engine.generateSchedule({
-          sid: newId,
-          sName: newStudentName,
-          teacherId: currentUserId,
-          credits: newRegularStudent.credits,
-          slots: newRules,
-          startFromDate: todayStr,
-          todayStr,
-          priorityGrid: priorityGrid || {},
-          userRole,
-          mode: 'replace_future'
-        });
-
-        // 與學生頁自動排課一致：有待審課堂時送出前先確認
-        if ((result.nonPriorityCount ?? 0) > 0 &&
-          !await systemConfirm(`⚠️ 有 ${result.nonPriorityCount} 堂為其他老師優先時段（14 天前預約），排入後需經管理員審核，是否繼續進行排課？`)) {
-          showToast(`正式學員 [${newStudentName}] 建立成功（尚未排課）`);
-          closeModal();
-          return;
-        }
-
-        if (result.newRecords.length > 0) {
-          onAddBookings(result.newRecords, undefined, undefined, result.autoSwaps);
-        }
-
-        setScheduleModalResult(result);
-      } else {
-        showToast(`正式學員 [${newStudentName}] 建立成功！`);
-      }
-
-      closeModal();
+    const isTrial = createMode === 'trial';
+    const outcome: { ok: boolean; scheduleResult?: ScheduleEngineResult } = await onCreateStudent(
+      isTrial
+        ? {
+            mode: 'trial',
+            name: newStudentName,
+            phone: newStudentPhone,
+            note: newStudentNote || '體驗學員',
+            trial: {
+              date: trialDate,
+              hour: parseInt(trialHour, 10),
+              min: parseInt(trialMin, 10),
+              roomType: trialRoom,
+              lessonType: trialLessonType,
+            },
+          }
+        : {
+            mode: 'regular',
+            name: newStudentName,
+            phone: newStudentPhone,
+            note: newStudentNote,
+            noRegularRule: schedule.noRegularRule,
+            rules: schedule.noRegularRule ? [] : schedule.rules,
+            autoRescheduleOnCancel: schedule.autoRescheduleOnCancel,
+            initialCredits: Number(newInitialCredits) || 0,
+          },
+    );
+    if (!outcome.ok) {
+      setIsSubmitting(false);
+      return;
     }
+    if (outcome.scheduleResult) setScheduleModalResult(outcome.scheduleResult);
+    closeModal();
   };
 
   const closeModal = () => {
@@ -550,7 +446,7 @@ export default function Tab3StudentManagement({
                     />
                   </div>
 
-                  <ScheduleRulesEditor value={schedule} onChange={setSchedule} today={todayStr} teacherId={currentUserId} createRule={createRule} />
+                  <ScheduleRulesEditor value={schedule} onChange={setSchedule} today={todayStr} teacherId={currentUserId} createRule={createRule} priorityGrid={priorityGrid} teachers={teachers} userRole={userRole} />
                 </div>
               )}
             </div>

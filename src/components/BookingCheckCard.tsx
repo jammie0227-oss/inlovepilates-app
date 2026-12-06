@@ -1,6 +1,6 @@
 import React from 'react';
 import type { TeacherProfile } from '../types';
-import { priorityReviewHint, type ValidateBookingResult } from '../utils/bookingRules';
+import { priorityInfoHint, priorityReviewHint, type ValidateBookingResult } from '../utils/bookingRules';
 
 const ERROR_CLS = 'rounded-2xl border-2 border-rose-400 bg-rose-50 p-3 font-black text-rose-700 leading-relaxed whitespace-pre-line';
 const INFO_CLS = 'rounded-2xl border border-amber-300 bg-amber-50 p-3 font-bold text-amber-800 leading-relaxed';
@@ -35,7 +35,7 @@ export default function BookingCheckCard({
         <div className={ERROR_CLS}>{priorityReviewHint(ownerName)}</div>
       )}
       {result.ok && !result.requiresReview && userRole !== 'admin' && ownerName && (
-        <div className={INFO_CLS}>ℹ️ 此為 {ownerName} 優先時段（14 天內），預約直接生效並通知該老師</div>
+        <div className={INFO_CLS}>{priorityInfoHint(ownerName)}</div>
       )}
       {result.ok && result.autoSwaps.length > 0 ? (
         <div className={INFO_CLS}>

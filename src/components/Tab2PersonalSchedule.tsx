@@ -1,7 +1,7 @@
 'use client';
 import React, { useState, useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Clock } from 'lucide-react';
-import { formatTimeStr, formatDateWithDay, formatLocalDate, getDayOfWeek, getExactTimestamp } from '../mockData';
+import { formatTimeStr, formatDateWithDay, formatLocalDate, getDayOfWeek, getExactTimestamp } from '../constants';
 import { CanvasPadModal, SignatureZoomModal } from './SignatureModals';
 import BookingRecordCard from './BookingRecordCard';
 import OverdueSettlementList from './OverdueSettlementList';

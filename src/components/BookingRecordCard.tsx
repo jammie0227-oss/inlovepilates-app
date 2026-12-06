@@ -1,7 +1,7 @@
 'use client';
 import React from 'react';
 import { Edit3, PenTool } from 'lucide-react';
-import { formatTimeStr, formatDateWithDay } from '../mockData';
+import { formatTimeStr, formatDateWithDay } from '../constants';
 import type { BookingItem } from '../types';
 import {
   REVIEW_TAG,

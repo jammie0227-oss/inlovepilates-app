@@ -2,7 +2,7 @@
 import React, { useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import type { BookingItem, SettlementAction } from '../types';
-import { formatTimeStr, formatDateWithDay } from '../mockData';
+import { formatTimeStr, formatDateWithDay } from '../constants';
 import { canSettleBooking } from '../utils/bookingRules';
 import { systemConfirm } from '../utils/systemAlert';
 import BookingRecordCard from './BookingRecordCard';

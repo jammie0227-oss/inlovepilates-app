@@ -1,8 +1,8 @@
 'use client';
 import React, { useState, useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Lock, AlertTriangle } from 'lucide-react';
-import { formatTimeStr, formatDateWithDay, getDayOfWeek } from '../mockData';
-import { TeacherProfile, BookingItem, StudentItem } from '../mockData';
+import { formatTimeStr, formatDateWithDay, getDayOfWeek } from '../constants';
+import { TeacherProfile, BookingItem, StudentItem } from '../constants';
 import type { PriorityGrid } from '../types';
 import { getStudentBookingPreset, DAY_HOURS, isSlotReleased, isActionableBooking, isPendingApproval, REVIEW_TAG } from '../utils/bookingRules';
 import { useCalendarAutoScroll } from '../utils/useCalendarAutoScroll';
@@ -100,8 +100,13 @@ export default function Tab1StudioCalendar({
     // 2. 如果資料庫有設定就用資料庫的，找不到才給預設值
     const bg = t?.bgLight || 'bg-slate-100';
     const text = t?.text || 'text-slate-900';
-    // 實線邊框：取老師的主色 (例如 bg-sky-500 轉為 border-sky-500)
-    const borderColor = t?.color ? t.color.replace('bg-', 'border-') : 'border-slate-500';
+    // 邊框：取老師設定的鮮明邊框色階（400/500），避免 amber-900 等近黑深色階造成突兀黑線
+    const SIGNED_LINE: Record<string, string> = {
+      'deep-pink': 'border-pink-500', lime: 'border-lime-500', emerald: 'border-emerald-500',
+      sky: 'border-sky-500', purple: 'border-purple-500', 'dark-blue': 'border-blue-500',
+      coffee: 'border-amber-700', amber: 'border-amber-500',
+    };
+    const borderColor = (t?.colorId && SIGNED_LINE[t.colorId]) || t?.border || 'border-slate-500';
 
     // 3. 簽名實線判定
     if (b.signed) {
@@ -243,7 +248,7 @@ export default function Tab1StudioCalendar({
       {/* 日曆檢視 (間隔緊湊化為 60px/hr，自動滑動至第一堂課) */}
       {view === 'day' && (
         <div className={`flex-1 flex flex-col bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden ${
-          isPastDate ? 'grayscale opacity-75 bg-slate-100/70' : ''
+          isPastDate ? 'opacity-60' : ''
         }`}>
           <div className="grid grid-cols-12 bg-slate-50 border-b border-slate-200 text-xs font-black text-slate-700 text-center py-2 shrink-0 sticky top-0 z-30 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
             <span className="col-span-2 border-r border-slate-200 font-mono">時間</span>
@@ -368,7 +373,7 @@ export default function Tab1StudioCalendar({
 
                 {weekDays.map((item, dIdx) => (
                   <div key={dIdx} className={`grid grid-cols-2 gap-0.5 p-0.5 relative ${
-                    item.isPast ? 'bg-slate-100/70 grayscale opacity-80' : 'bg-slate-50/10'
+                    item.isPast ? 'opacity-60' : 'bg-slate-50/10'
                   }`}>
                     {(['large', 'small'] as const).map(room => (
                       <div key={room} className="relative" style={{ height: hours.length * 60 }}>
@@ -410,7 +415,6 @@ export default function Tab1StudioCalendar({
                               ) : is1v2InSmall ? (
                                 <span className="absolute top-0.5 right-0.5 w-2 h-2 bg-rose-500 rounded-full animate-ping shadow-sm" />
                               ) : null}
-
                               {canSeeDetails ? (
                                 <>
                                   <span className="shrink-0 text-xs leading-tight font-black truncate text-center">

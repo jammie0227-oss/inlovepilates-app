@@ -1,8 +1,8 @@
 'use client';
 import React, { useState, useMemo } from 'react';
 import { Bell, Download, CheckCheck, RotateCcw, ChevronDown, ChevronUp, BookOpen, Edit3, Calendar, X, Lock } from 'lucide-react';
-import { formatDateWithDay, formatTimeStr } from '../mockData';
-import { formatTimestamp, getLogSeverity, isLogReadBy, isLogVisibleTo, isPendingApproval, setLogReadBy, noticeToPlainText, REVIEW_TAG, ROOM_NAME } from '../utils/bookingRules';
+import { formatDateWithDay, formatTimeStr } from '../constants';
+import { formatTimestamp, getLogSeverity, isLogReadBy, isLogVisibleTo, isPendingApproval, noticeToPlainText, REVIEW_TAG, ROOM_NAME } from '../utils/bookingRules';
 import { downloadCsv, toCsv } from '../utils/csv';
 import { NoticeText, RoomDot } from './RoomDot';
 
@@ -11,18 +11,17 @@ export default function Tab5RulesAndAudit({
   currentUserId, 
   teachers, 
   priorityGrid, 
-  setPriorityGrid, 
+  onSavePriority, 
   bookings = [],
   reviews, 
   onReview, 
   onReset, 
   onUndoSettlement,
   logs, 
-  setLogs, 
+  onMarkRead, 
   studioRules, 
-  setStudioRules, 
-  showToast, 
-  onRuleUpdate
+  onSaveRules, 
+  showToast
 }: any) {
   const [slotModal, setSlotModal] = useState<string | null>(null);
   // 指派彈窗草稿：同一時段「不限教室 / 大教室 / 小教室」只能擇一
@@ -80,9 +79,7 @@ export default function Tab5RulesAndAudit({
   }, [displayLogs, currentUserId]);
 
   // 只變更目前檢視者的已讀狀態
-  const markRead = (ids: Set<string>, read: boolean) =>
-    setLogs((prev: any) => prev.map((l: any) =>
-      ids.has(l.id) ? setLogReadBy(l, currentUserId, read, Object.keys(teachers)) : l));
+  const markRead = (ids: Set<string>, read: boolean) => onMarkRead(Array.from(ids), read);
 
   const pendingReviews = useMemo(() => reviews.filter((r: any) => r.status === 'pending'), [reviews]);
 
@@ -580,8 +577,7 @@ export default function Tab5RulesAndAudit({
               onClick={() => {
                 if (isEditingRules) {
                   if (rulesDraft !== studioRules) {
-                    setStudioRules(rulesDraft);
-                    onRuleUpdate(`館內排課與使用規範已更新\n${rulesDraft || '（已清空）'}`);
+                    onSaveRules(rulesDraft);
                   }
                   showToast('館內規範已儲存更新');
                 }
@@ -685,14 +681,13 @@ export default function Tab5RulesAndAudit({
                   const cur = priorityGrid[slotModal] || {};
                   const changed = (cur.all || '') !== aVal || (cur.large || '') !== lVal || (cur.small || '') !== sVal;
                   if (changed) {
-                    onRuleUpdate(`優先時段設定修改\n${slotModal}：${aVal ? `不限教室 ${teachers[aVal]?.name || '無'}` : `大教室 ${teachers[lVal]?.name || '無'}、小教室 ${teachers[sVal]?.name || '無'}`}`);
+                    onSavePriority({
+                      ...priorityGrid,
+                      [slotModal]: { all: aVal || undefined, large: lVal || undefined, small: sVal || undefined },
+                    });
                   }
-                  setPriorityGrid((prev: any) => ({ 
-                    ...prev, 
-                    [slotModal]: { all: aVal || undefined, large: lVal || undefined, small: sVal || undefined } 
-                  }));
                   setSlotModal(null);
-                  showToast('優先時段已更新');
+                  if (changed) showToast('優先時段更新中…');
                 }} 
                 className="flex-1 bg-rose-500 hover:bg-rose-600 transition text-white py-2.5 rounded-xl font-bold shadow-xs"
               >

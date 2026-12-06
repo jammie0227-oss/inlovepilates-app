@@ -39,19 +39,24 @@ const parseDate = (s: string) => {
 // 預設值 / 狀態判斷
 // ------------------------------------------
 
-/** 管理員（Daisy）的老師 ID */
-export const ADMIN_ID = 't-daisy';
+/** 管理員的老師 ID 集合（public.teachers.role = 'admin'；登入後載入老師資料時由 setAdminTeacherIds 更新） */
+const adminTeacherIds = new Set<string>();
+export const setAdminTeacherIds = (ids: Iterable<string>) => {
+  adminTeacherIds.clear();
+  for (const id of ids) adminTeacherIds.add(id);
+};
+export const isAdminTeacher = (teacherId: string): boolean => adminTeacherIds.has(teacherId);
 
 /** 以授課老師身分套用排課規則（優先時段送審與通知） */
 export const getScheduleRole = (teacherId: string): UserRole =>
-  teacherId === ADMIN_ID ? 'admin' : 'teacher';
+  isAdminTeacher(teacherId) ? 'admin' : 'teacher';
 
 /**
  * 全站唯一的預設教室規則（依授課老師，非操作者）。
  * 管理員授課一律 large；一般老師 1v1 → small、1v2 → large。
  */
 export const getDefaultRoomForSchedule = (teacherId: string, courseType: LessonType): RoomType =>
-  teacherId === ADMIN_ID || courseType === '1v2' ? 'large' : 'small';
+  isAdminTeacher(teacherId) || courseType === '1v2' ? 'large' : 'small';
 
 /** 新增預約 / 排課時段的預設課程類別與教室 */
 export const getStudentBookingPreset = (
@@ -442,6 +447,10 @@ export const isDueForAutoApproval = (
 /** 非優先送審的即時提示文字（所有預約彈窗共用） */
 export const priorityReviewHint = (ownerName: string): string =>
   `⚠️ 此為 ${ownerName} 優先時段（14 天前預約），送出後需經管理員審核`;
+
+/** 14 天內優先時段（免審核）的即時提示文字（所有預約彈窗與排課規則共用） */
+export const priorityInfoHint = (ownerName: string): string =>
+  `ℹ️ 此為 ${ownerName} 優先時段（14 天內），預約直接生效並通知該老師`;
 
 /** 兩個 'YYYY-MM-DD' 相差天數（a - b） */
 export const diffDays = (a: string, b: string): number =>

@@ -6,7 +6,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "seed:staff": "npx tsx scripts/seed-staff.ts",
+    "import:opening": "npx tsx scripts/import-opening-xlsx.ts",
+    "template:opening": "tsx scripts/generate-opening-template.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
@@ -16,7 +19,8 @@
     "next": "16.4.6",
     "postcss": "^8.5.31",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "^4",
@@ -25,7 +29,9 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.1",
+    "exceljs": "^4.4.0",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }

@@ -1,7 +1,7 @@
 'use client';
 import React, { useState } from 'react';
 import { X, AlertTriangle } from 'lucide-react';
-import { formatTimeStr, formatDateWithDay } from '../mockData';
+import { formatTimeStr, formatDateWithDay } from '../constants';
 import type { BookingItem, StudentItem } from '../types';
 import {
   ROOM_NAME,
@@ -22,7 +22,7 @@ interface CancelBookingModalProps {
   /** 離開：不執行取消 */
   onClose: () => void;
   /** 寫入失敗時回傳錯誤訊息（顯示於彈窗內、彈窗保持開啟） */
-  onConfirm: (postpone: boolean) => string | undefined;
+  onConfirm: (postpone: boolean) => string | undefined | Promise<string | undefined>;
 }
 
 /** 全站唯一的取消課堂確認彈窗 */
@@ -43,7 +43,14 @@ export default function CancelBookingModal({
   const isAdminOverride = userRole === 'admin' && booking.teacherId !== currentUserId;
   const isLateWindow = isWithin24Hours(booking.date, booking.startHour, booking.startMin);
 
-  const handleConfirm = (postpone: boolean) => setError(onConfirm(postpone) ?? null);
+  const [busy, setBusy] = useState(false);
+  const handleConfirm = async (postpone: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    const err = await onConfirm(postpone);
+    setBusy(false);
+    setError(err ?? null);
+  };
 
   const primaryCls = 'bg-rose-600 hover:bg-rose-700 text-white border-rose-600';
   const secondaryCls = 'bg-white hover:bg-rose-50 text-rose-700 border-rose-200';

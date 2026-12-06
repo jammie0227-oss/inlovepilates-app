@@ -1,8 +1,8 @@
 'use client';
 import React from 'react';
 import { Plus, X } from 'lucide-react';
-import type { StudentRule } from '../types';
-import { BUSINESS_MINUTES, DAY_HOURS, getDefaultRoomForSchedule } from '../utils/bookingRules';
+import type { StudentRule, TeacherProfile } from '../types';
+import { BUSINESS_MINUTES, DAY_HOURS, getDefaultRoomForSchedule, findOtherPriorityOwner, needsPriorityReview, priorityInfoHint, priorityReviewHint, type PriorityGrid } from '../utils/bookingRules';
 
 export interface ScheduleSettings {
   noRegularRule: boolean;
@@ -18,13 +18,25 @@ interface Props {
   teacherId: string;
   /** 新增時段列的預設值 */
   createRule: () => StudentRule;
+  /** 老師優先時段；有提供時，每組時段若落在其他老師優先時段即顯示提示 */
+  priorityGrid?: PriorityGrid;
+  teachers?: Record<string, TeacherProfile>;
+  userRole?: 'admin' | 'teacher';
 }
 
 const fieldCls = 'w-full border border-slate-200 rounded-lg p-1.5 bg-white font-bold outline-none';
 const pad = (n: number) => String(n).padStart(2, '0');
+const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
+
+/** 取得「今天起」第一個符合該星期的日期字串（僅供以星期比對 priorityGrid） */
+const dateForWeekday = (today: string, day: string): string => {
+  const d = new Date(`${today}T00:00:00`);
+  for (let i = 0; i < 7 && WEEKDAYS[d.getDay()] !== day; i++) d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
 
 /** 排課模式、固定時段列表與取消順延開關（新增學員與編輯排課規則共用） */
-export default function ScheduleRulesEditor({ value, onChange, today, teacherId, createRule }: Props) {
+export default function ScheduleRulesEditor({ value, onChange, today, teacherId, createRule, priorityGrid, teachers = {}, userRole = 'teacher' }: Props) {
   const { noRegularRule, rules, autoRescheduleOnCancel } = value;
 
   // 切換模式時順延開關回到該模式的預設值：固定時段開、無固定時間關（且不可開啟）
@@ -98,6 +110,17 @@ export default function ScheduleRulesEditor({ value, onChange, today, teacherId,
           <label className="font-bold text-slate-700 block">排課時段列表</label>
           {rules.map((r, index) => {
             const [hStr, mStr] = (r.time || '10:00').split(':');
+            // 以該組規則「起始排課日」之後第一個符合星期的日期，判定 14 天內 / 外
+            const firstDate = dateForWeekday(r.startDate && r.startDate > today ? r.startDate : today, r.day);
+            const ownerId = priorityGrid
+              ? findOtherPriorityOwner({
+                  dateStr: firstDate,
+                  startHour: parseInt(hStr, 10), startMin: parseInt(mStr, 10),
+                  roomType: r.roomType, teacherId, priorityGrid,
+                })
+              : undefined;
+            const needsReview = needsPriorityReview({ dateStr: firstDate, today, userRole, priorityOwnerId: ownerId });
+            const ownerName = ownerId ? (teachers[ownerId]?.name || '其他老師').replace(/ 老師|老師/g, '').trim() : '';
             return (
               <div key={r.id} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2 relative shadow-2xs">
                 {rules.length > 1 && (
@@ -162,6 +185,17 @@ export default function ScheduleRulesEditor({ value, onChange, today, teacherId,
                   <label className="font-bold text-slate-600 text-[10px]">起始排課日</label>
                   <input type="date" value={r.startDate || today} onChange={e => updateRule(index, { startDate: e.target.value })} className={`${fieldCls} font-mono`} />
                 </div>
+
+                {ownerId && needsReview && (
+                  <div className="rounded-2xl border-2 border-rose-400 bg-rose-50 p-3 font-black text-rose-700 leading-relaxed whitespace-pre-line">
+                    {priorityReviewHint(ownerName)}
+                  </div>
+                )}
+                {ownerId && !needsReview && (
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 font-bold text-amber-800 leading-relaxed">
+                    {userRole === 'admin' ? `ℹ️ 此為 ${ownerName} 優先時段，管理員排入無需審核，但會通知該老師` : priorityInfoHint(ownerName)}
+                  </div>
+                )}
               </div>
             );
           })}

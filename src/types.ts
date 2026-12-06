@@ -15,6 +15,10 @@ export interface TeacherProfile {
   text: string;
   isActive: boolean;
   notes?: string;
+  /** 帳號角色 / 狀態（public.teachers.role / status） */
+  role?: 'admin' | 'teacher';
+  status?: 'invited' | 'active' | 'archived';
+  colorId?: string;
 }
 export interface PresetColor {
   id: string;
@@ -100,6 +104,12 @@ export interface BookingItem {
   cancelReason?: string;
   /** 最近一次改期（日期或時間變動）紀錄；僅改教室不寫入。簽到 / 取消後仍保留 */
   rescheduledInfo?: RescheduledInfo;
+  /** 簽名檔在私有 Storage 的路徑（signatureData 為由它換得的暫時簽名網址） */
+  signaturePath?: string;
+  /** 樂觀鎖版本號（public.bookings.version） */
+  version?: number;
+  /** 其他老師的課堂（隱私遮罩）：僅有時段資訊 */
+  isMasked?: boolean;
 }
 
 export interface RescheduledInfo {
@@ -146,13 +156,15 @@ export type SettlementAction = 'system_sign' | 'system_cancel';
 
 /** 逾期處理紀錄：掛在系統代簽 / 系統取消通知上，供管理員撤銷（Undo） */
 export interface SettlementRecord {
+  /** public.settlements.id（撤銷用） */
+  settlementId?: string;
   action: SettlementAction;
   bookingId: string;
   studentId?: string;
   /** 操作時間，與課堂上的 systemSignedAt / systemCancelledAt 相同 */
   settledAt: string;
   /** 操作前課堂快照（撤銷時還原） */
-  snapshot: BookingItem;
+  snapshot?: BookingItem;
   /** 本次扣除的堂數（撤銷時回補） */
   creditsDeducted: number;
   /** 系統取消觸發的自動順延補排課堂（撤銷時移除） */
