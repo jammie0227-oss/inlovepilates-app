@@ -37,6 +37,16 @@ export async function proxy(request: NextRequest) {
   };
 
   if (pathname.startsWith('/auth') || pathname.startsWith('/api')) return response;
+
+  // 保險：邀請 / 重設密碼連結若因 Redirect URL 未列入白名單而落到其他頁，
+  // 把 ?code / ?token_hash 轉交給 /auth/callback，避免被導去 /login 後遺失
+  const sp = request.nextUrl.searchParams;
+  if (sp.get('code') || (sp.get('token_hash') && sp.get('type'))) {
+    const cb = new URL('/auth/callback', request.url);
+    ['code', 'token_hash', 'type'].forEach((k) => sp.get(k) && cb.searchParams.set(k, sp.get(k)!));
+    cb.searchParams.set('next', '/auth/setup-password');
+    return redirectTo(cb.pathname + cb.search);
+  }
   if (!user && pathname !== '/login') return redirectTo('/login');
   if (user && pathname === '/login') return redirectTo('/');
   return response;
