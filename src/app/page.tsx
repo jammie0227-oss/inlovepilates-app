@@ -776,10 +776,19 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
     const dbPatch: Record<string, Json> = {};
     if (patch.name !== undefined) dbPatch.name = patch.name;
     if (patch.phone !== undefined) dbPatch.phone = patch.phone;
-    if (patch.email !== undefined && patch.email !== teachers[teacherId]?.email) dbPatch.email = patch.email;
     if (patch.colorId !== undefined) dbPatch.color_id = patch.colorId;
     if (patch.status !== undefined) dbPatch.status = patch.status;
     try {
+      // Email 變更需同步登入帳號，改由伺服器 API 處理
+      if (patch.email !== undefined && patch.email.trim() && patch.email.trim().toLowerCase() !== teachers[teacherId]?.email?.toLowerCase()) {
+        const res = await fetch('/api/teachers/email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ teacherId, email: patch.email }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || 'Email 更新失敗');
+      }
       await callRpc(supabase, 'rpc_update_teacher', { p_teacher_id: teacherId, p_patch: dbPatch });
       await refreshAllData();
       if (successMsg) showToast(successMsg);
