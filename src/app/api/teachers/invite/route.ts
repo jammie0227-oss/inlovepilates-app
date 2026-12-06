@@ -50,13 +50,26 @@ export async function POST(request: Request) {
   const origin = process.env.NEXT_PUBLIC_SITE_URL ?? new URL(request.url).origin;
   const redirectTo = `${origin}/auth/callback?next=/auth/setup-password`;
 
-  // 已寄過邀請但尚未設定密碼：auth 帳號已存在，改寄「重設密碼」信讓老師完成開通
+  const rateLimitMsg = '寄信次數已達上限（Supabase 內建信件服務每小時僅能寄少數幾封），請稍後再試，或在 Supabase 設定自訂 SMTP';
+  const mailError = (prefix: string, e: { message: string; code?: string; status?: number }) =>
+    NextResponse.json(
+      { error: e.code === 'over_email_send_rate_limit' || /rate limit/i.test(e.message) ? rateLimitMsg : `${prefix}：${e.message}` },
+      { status: e.status === 429 || /rate limit/i.test(e.message) ? 429 : 502 },
+    );
+
+  // 已寄過邀請但尚未設定密碼：auth 帳號已存在。
+  // 先重寄「邀請信」（未確認的帳號可重複邀請，老師收到的仍是邀請信）；若帳號已確認過，退回寄「重設密碼」信
   if (existing?.auth_user_id) {
+    const { error: reinvErr } = await admin.auth.admin.inviteUserByEmail(email, { redirectTo, data: { name } });
+    if (!reinvErr) return NextResponse.json({ ok: true, teacherId: teacher.id, resent: true });
+    if (reinvErr.code === 'over_email_send_rate_limit' || /rate limit/i.test(reinvErr.message)) {
+      return mailError('重寄邀請信失敗', reinvErr);
+    }
     const mailer = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
     const { error: resendErr } = await mailer.auth.resetPasswordForEmail(email, { redirectTo });
-    if (resendErr) return NextResponse.json({ error: `重寄邀請信失敗：${resendErr.message}` }, { status: 502 });
+    if (resendErr) return mailError('重寄邀請信失敗', resendErr);
     return NextResponse.json({ ok: true, teacherId: teacher.id, resent: true });
   }
 
@@ -65,7 +78,7 @@ export async function POST(request: Request) {
     data: { name },
   });
   if (invErr || !invited.user) {
-    return NextResponse.json({ error: `寄送邀請信失敗：${invErr?.message ?? '未知錯誤'}` }, { status: 502 });
+    return invErr ? mailError('寄送邀請信失敗', invErr) : NextResponse.json({ error: '寄送邀請信失敗：未知錯誤' }, { status: 502 });
   }
 
   const { error: bindErr } = await admin.from('teachers').update({ auth_user_id: invited.user.id }).eq('id', teacher.id);
