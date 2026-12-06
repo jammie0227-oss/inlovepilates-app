@@ -8,6 +8,7 @@ import { createBrowserSupabase } from '@/lib/supabase';
 export default function SetupPasswordPage() {
   const router = useRouter();
   const [ready, setReady] = useState(false);
+  const [email, setEmail] = useState('');
   const [invalid, setInvalid] = useState(false);
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -28,7 +29,10 @@ export default function SetupPasswordPage() {
       }
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) setInvalid(true);
-      else setReady(true);
+      else {
+        setEmail(session.user.email ?? '');
+        setReady(true);
+      }
     })();
   }, []);
 
@@ -68,6 +72,11 @@ export default function SetupPasswordPage() {
             <h1 className="text-xl font-black text-slate-800">設定登入密碼</h1>
             <p className="text-xs text-slate-400 font-bold">請設定新的登入密碼</p>
           </div>
+          <label className="block text-xs font-bold text-slate-500">
+            Email
+            <input type="email" readOnly value={email} autoComplete="username"
+              className="w-full border border-slate-200 bg-slate-50 rounded-xl p-3 mt-1 outline-none font-bold text-slate-500" />
+          </label>
           <label className="block text-xs font-bold text-slate-500">
             新密碼（至少 8 字元）
             <input type="password" required autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)}

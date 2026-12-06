@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { createBrowserSupabase } from '@/lib/supabase';
@@ -20,6 +20,20 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(URL_ERRORS[params.get('error') ?? ''] ?? null);
   const [info, setInfo] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
+
+  // 保險：邀請 / 重設連結若因 Redirect URL 未列入白名單而落到登入頁，
+  // 把 URL # 片段中的 token 轉交給設定密碼頁，避免老師只看到登入表單
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (!hash) return;
+    const h = new URLSearchParams(hash.replace(/^#/, ''));
+    if (h.get('access_token') && h.get('refresh_token')) {
+      window.location.replace(`/auth/setup-password${hash}`);
+    } else if (h.get('error') || h.get('error_code')) {
+      window.history.replaceState(null, '', window.location.pathname);
+      setError(URL_ERRORS.link_invalid);
+    }
+  }, []);
 
   // 忘記密碼：寄出重設連結，點擊後經 /auth/callback 建立 session 並導向設定密碼頁
   const onForgotPassword = async () => {
