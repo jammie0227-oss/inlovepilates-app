@@ -498,7 +498,7 @@ export default function StudentDetailView({
             </div>
             
             <div className="flex-1 overflow-y-auto pr-1">
-              <ScheduleRulesEditor value={ruleDraft} onChange={setRuleDraft} today={todayStr} teacherId={student.teacherId} createRule={createRule} />
+              <ScheduleRulesEditor value={ruleDraft} onChange={setRuleDraft} today={todayStr} teacherId={student.teacherId} createRule={createRule} priorityGrid={priorityGrid} teachers={teachers} userRole={userRole} />
             </div>
             
             <div className="pt-2 flex gap-2 shrink-0 border-t border-slate-100">

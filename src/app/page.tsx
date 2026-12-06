@@ -1178,7 +1178,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
                   onBack={() => setSelectedTeacherId(null)} 
                   onUpdateTeacher={(updated: any) => handleUpdateTeacher(
                     updated.id,
-                    { email: updated.email, phone: updated.phone === '未提供' ? '' : updated.phone },
+                    { name: updated.name, email: updated.email, phone: updated.phone === '未提供' ? '' : updated.phone },
                     '已儲存老師資料變更',
                   )} 
                   priorityGrid={priorityGrid}

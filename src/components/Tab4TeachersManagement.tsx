@@ -544,6 +544,7 @@ export default function Tab4TeachersManagement({
 // ==========================================
 export function TeacherDetailView({ teacher, onBack, onUpdateTeacher, priorityGrid, showToast, bookings = [], today }: any) {
   const [email, setEmail] = useState(teacher.email || '');
+  const [name, setName] = useState(teacher.name || '');
   const [inviting, setInviting] = useState(false);
   // 呼叫後端 API（auth.admin.inviteUserByEmail）寄送開通邀請信
   const sendInvite = async () => {
@@ -600,13 +601,17 @@ export function TeacherDetailView({ teacher, onBack, onUpdateTeacher, priorityGr
           <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
             <span className={`w-3 h-3 rounded-full shadow-2xs ${teacher.color}`} /> {teacher.name} 老師
           </h2>
-          <button onClick={() => setIsEditingInfo(!isEditingInfo)} className="text-rose-500 font-bold hover:bg-rose-50 px-2 py-1 rounded transition flex items-center gap-0.5">
+          <button onClick={() => { if (!isEditingInfo) { setName(teacher.name || ''); setEmail(teacher.email || ''); setPhone(teacher.phone); } setIsEditingInfo(!isEditingInfo); }} className="text-rose-500 font-bold hover:bg-rose-50 px-2 py-1 rounded transition flex items-center gap-0.5">
             <Edit3 className="w-3.5 h-3.5" /> {isEditingInfo ? '取消編輯' : '編輯資料'}
           </button>
         </div>
 
         {isEditingInfo ? (
           <div className="space-y-3 pt-1">
+            <div>
+              <label className="text-slate-500 font-bold">老師名稱</label>
+              <input type="text" value={name} onChange={e=>setName(e.target.value)} className="w-full border border-slate-200 rounded-xl p-2.5 mt-1 outline-none font-bold text-slate-800 focus:ring-1 focus:ring-rose-400 transition shadow-2xs"/>
+            </div>
             <div>
               <label className="text-slate-500 font-bold">Email (登入帳號)</label>
               <input type="text" value={email} onChange={e=>setEmail(e.target.value)} className="w-full border border-slate-200 rounded-xl p-2.5 mt-1 outline-none font-bold text-slate-800 focus:ring-1 focus:ring-rose-400 transition shadow-2xs"/>
@@ -616,7 +621,7 @@ export function TeacherDetailView({ teacher, onBack, onUpdateTeacher, priorityGr
               <input type="text" value={phone} onChange={e=>setPhone(e.target.value)} className="w-full border border-slate-200 rounded-xl p-2.5 mt-1 outline-none font-bold text-slate-800 focus:ring-1 focus:ring-rose-400 transition shadow-2xs"/>
             </div>
             <div className="pt-2">
-              <button onClick={() => { onUpdateTeacher({ ...teacher, email, phone }); setIsEditingInfo(false); }} className="w-full bg-slate-800 hover:bg-slate-700 transition text-white font-bold px-4 py-2.5 rounded-xl shadow-xs">
+              <button onClick={() => { const trimmed = name.trim(); if (!trimmed) return showToast('老師名稱不可空白'); onUpdateTeacher({ ...teacher, name: trimmed, email, phone }); setIsEditingInfo(false); }} className="w-full bg-slate-800 hover:bg-slate-700 transition text-white font-bold px-4 py-2.5 rounded-xl shadow-xs">
                 儲存變更
               </button>
             </div>

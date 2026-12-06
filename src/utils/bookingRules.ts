@@ -448,6 +448,10 @@ export const isDueForAutoApproval = (
 export const priorityReviewHint = (ownerName: string): string =>
   `⚠️ 此為 ${ownerName} 優先時段（14 天前預約），送出後需經管理員審核`;
 
+/** 14 天內優先時段（免審核）的即時提示文字（所有預約彈窗與排課規則共用） */
+export const priorityInfoHint = (ownerName: string): string =>
+  `ℹ️ 此為 ${ownerName} 優先時段（14 天內），預約直接生效並通知該老師`;
+
 /** 兩個 'YYYY-MM-DD' 相差天數（a - b） */
 export const diffDays = (a: string, b: string): number =>
   Math.round((parseDate(a).getTime() - parseDate(b).getTime()) / 86400000);

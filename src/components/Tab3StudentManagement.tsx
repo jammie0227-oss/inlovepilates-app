@@ -446,7 +446,7 @@ export default function Tab3StudentManagement({
                     />
                   </div>
 
-                  <ScheduleRulesEditor value={schedule} onChange={setSchedule} today={todayStr} teacherId={currentUserId} createRule={createRule} />
+                  <ScheduleRulesEditor value={schedule} onChange={setSchedule} today={todayStr} teacherId={currentUserId} createRule={createRule} priorityGrid={priorityGrid} teachers={teachers} userRole={userRole} />
                 </div>
               )}
             </div>
