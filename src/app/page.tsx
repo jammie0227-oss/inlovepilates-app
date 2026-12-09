@@ -1087,7 +1087,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
                     <ArrowLeft className="w-4 h-4" />
                   </button>
                   <span className="text-sm font-black text-slate-800">{currentViewingStudent.name}</span>
-                  {userRole === 'admin' && currentViewingStudent.teacherId !== currentUserId && (() => {
+                  {userRole === 'admin' && (() => {
                     const vt = teachers[currentViewingStudent.teacherId];
                     if (!vt) return null;
                     // 管理員可點老師名稱更換負責老師（僅限開放給管理員的學員；歷史課堂保留原授課老師）
