@@ -468,7 +468,17 @@ export async function loadAllData(
   // ---- notifications → 日誌 ----
   const settlementById = new Map(settlementRows.map(s => [s.id, s]));
   const readSet = new Set(readRows.map(r => r.notification_id));
-  const logs: AuditLogItem[] = notificationRows.map(n => {
+  // 更換負責老師會替「原老師 / 新老師」各寫一筆相同通知；能同時看到兩筆的人（管理員）只留一筆，優先留給自己的
+  const seenPair = new Map<string, NotificationRow>();
+  const dedupedRows = notificationRows.filter(n => {
+    const m = (n.metadata ?? {}) as Record<string, unknown>;
+    if (m.student_id === undefined || m.moved === undefined || m.skipped === undefined) return true;
+    const key = `${n.created_at}|${n.actor_id}|${n.title}|${n.body}`;
+    const prev = seenPair.get(key);
+    if (!prev) { seenPair.set(key, n); return true; }
+    return false;
+  });
+  const logs: AuditLogItem[] = dedupedRows.map(n => {
     const meta = (n.metadata ?? {}) as Record<string, unknown>;
     const booking = n.booking_id ? bookingById.get(n.booking_id) : undefined;
     const studentId = (meta.student_id as string | undefined) ?? booking?.studentId;
