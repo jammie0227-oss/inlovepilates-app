@@ -33,7 +33,7 @@
 * **操作時間（全站唯一格式）**：`YYYY/MM/DD HH:mm`（`formatTimestamp`），例如 `2026/11/26 14:30`。
   * 預約、改期、改室、取消、購課、簽到，每一項操作只記錄一個操作當下時間點。
   * 通知內文不重複寫操作時間（內文中的日期時間指的是課堂時段）；沒有「送審時間」欄位。
-* **身分切換器（暫時保留）**：畫面左下角浮動按鈕可切換「Daisy 管理者視角 / 一般老師視角」，**串接 Supabase 登入前保留使用**，不屬於上述應移除的測試控制項；接上登入後改由登入身分決定角色。
+* **登入身分**：角色（管理員 / 老師）由 Supabase 登入身分決定，不再有身分切換器；帳號與密碼規則見第十二節。
 
 ---
 
@@ -388,7 +388,7 @@ Tab 4 明細在已簽到（含補簽、系統代簽）、超時取消與系統�
 * **管理員全館統計**：所有欄位（含**未結堂數**）一律只計算所選查詢月份，不跨月累計。
 * 一般老師看不到其他老師資料與取消統計；下方月份明細僅列自己的課堂（含各堂狀態標籤）。
 * 老師檔案內頁（僅管理員進入）顯示各月 1v1、1v2、總堂數、未結、預排、超時、正常；底色標示當月那一列（非固定第一列）。
-* 老師檔案內頁「寄送邀請信」：目前不寄送任何 Email，提示「已記錄老師資料，將於 Supabase Auth 串接後啟用信件開通」；未填 Email 時提示先編輯資料。
+* 老師檔案內頁的開通 / 密碼相關按鈕（寄送邀請信、複製邀請連結、複製登入說明、複製重設連結、修改 Email）：見第十二節。
 * 系統沒有計罰次數與免罰額度。
 
 ---
@@ -504,6 +504,7 @@ Tab 4 明細在已簽到（含補簽、系統代簽）、超時取消與系統�
 | `src/utils/useCalendarAutoScroll.ts` | 行事曆自動捲動 |
 | `src/utils/useToday.ts` | 使用者端的今天日期 `useToday`（跨日自動更新）與現在時間 `useNow`（每分鐘更新） |
 | `src/mockData.ts` | 測試資料與自動排課引擎 `ScheduleEngine` |
+| `src/app/login/page.tsx`、`src/app/auth/*`、`src/app/api/auth|teachers/*`、`src/proxy.ts`、`src/lib/auth-bind.ts`、`scripts/seed-staff.ts` | 老師帳號與密碼登入（第十二節） |
 | `src/app/page.tsx` | 全域狀態與寫入流程（預約、改期、取消、系統代簽與撤銷、審核、簽到、通知） |
 | `src/components/ScheduleRulesEditor.tsx` | 排課模式、固定時段列表、取消順延開關 |
 | `src/components/SignatureModals.tsx` | 簽名畫布、狀態標籤 |
@@ -562,3 +563,58 @@ Tab 4 明細在已簽到（含補簽、系統代簽）、超時取消與系統�
 
 ### 5. 通知
 `INITIAL_LOGS` 共 3 筆（2026/10/27 ~ 10/30）：改室（Cindy・陳大文）、改期（Tanya・林小婷）、簽到（Daisy・黃柏翔）。
+
+---
+
+## 十二、 老師帳號與密碼登入（Supabase Auth）
+
+### 1. 基本規則
+* 登入方式：**Email + 密碼**（`signInWithPassword`），沒有自行註冊；帳號一律由管理員建立。
+* 一個老師 = `auth.users` 一筆 + `public.teachers` 一筆，以 `teachers.auth_user_id` 綁定（Email 對應，`bindTeacherToUser`）。
+* `teachers.status`：
+  * `invited`：已建立、尚未設定密碼，無法使用系統。
+  * `active`：已設定密碼（`/api/auth/bind` 於設定密碼完成後轉為 active）。
+  * `archived`：停用，無法登入（登入、邀請連結、設定密碼三處都會擋並登出）。
+* 密碼至少 8 個字元；設定密碼頁要輸入兩次。
+
+### 2. 頁面與路由守衛
+| 路徑 | 說明 |
+| --- | --- |
+| `/login` | Email + 密碼登入；「忘記密碼？」寄重設信（會受信件額度限制） |
+| `/auth/confirm` | 管理員複製的連結先到此頁，老師按「繼續設定密碼」才驗證，避免 LINE / 信箱的連結預覽機器人把一次性連結先用掉 |
+| `/auth/callback` | 驗證一次性連結（`?code`、`?token_hash&type`），綁定帳號後導向 `/auth/setup-password` |
+| `/auth/setup-password` | 顯示老師 Email（唯讀）、輸入新密碼兩次；完成後呼叫 `/api/auth/bind` 並進入系統。已登入者也可直接開此頁修改密碼 |
+* `src/proxy.ts`：未登入造訪受保護頁面 → `/login`；已登入造訪 `/login` → `/`；`/auth/*`、`/api/*` 不重導。連結若落到其他頁（Redirect URL 未列入白名單），`?code` / `?token_hash` 會被轉交 `/auth/callback`，`#` 片段 token 則由登入頁轉交設定密碼頁，不會遺失。
+* 連結失效時登入頁顯示「連結已失效」並附錯誤代碼（例如 `otp_expired`）方便排查。
+
+### 3. 開通新老師
+1. 管理員「新增老師」→ `POST /api/teachers/invite`：建立 `teachers`（`invited`）→ `inviteUserByEmail` 寄邀請信 → 綁定 `auth_user_id`。
+2. 老師點信中連結 → `/auth/callback` → `/auth/setup-password` 設定密碼 → 狀態轉為 `active`。
+3. 老師檔案頁「寄送邀請信」可重寄：尚未確認的帳號再次呼叫邀請 API（老師收到的仍是邀請信）；已確認者退回寄「重設密碼」信。已開通（`active`）的老師不可再邀請（409）。
+4. 信件額度用完時顯示「寄信次數已達上限」，請稍後再試或改用複製連結。
+
+### 4. 不寄信的做法（`POST /api/teachers/invite-link`，僅管理員）
+老師檔案頁按鈕，依老師狀態不同：
+| 老師狀態 | 按鈕 | 複製到剪貼簿的內容 |
+| --- | --- | --- |
+| `invited` | 複製邀請連結 | 設定密碼連結（`/auth/confirm?token_hash&type=invite\|recovery`） |
+| `active` | 複製登入說明（含初始密碼） | 登入網址、Email、初始密碼、「登入後請先到 `/auth/setup-password` 修改」 |
+| `active` | 老師忘記密碼：複製重設連結 | 重設密碼連結（`type=recovery`），管理員以 LINE 轉傳 |
+* 連結為一次性；重新產生或重寄後，舊連結失效。
+* 初始密碼預設 `ChangeMe!2026`（`scripts/seed-staff.ts` 的 `DEFAULT_PASSWORD`）；若建立帳號時指定了其他密碼，需設環境變數 `TEACHER_INITIAL_PASSWORD` 與之一致。
+
+### 5. 預設帳號（`npm run seed:staff`）
+* 建立 Daisy（管理員）、Abby、Tata、Tanya，使用 `createUser` 直接設定密碼，**不寄信**，狀態直接為 `active`。
+* 環境變數：`SEED_EMAIL_<NAME>`（真實 Email）、`SEED_PASSWORD` / `SEED_PASSWORD_<NAME>`（初始密碼）、`SEED_RESET_PASSWORD=1`（既有帳號也重設密碼，預設不動）。
+* 這些帳號不能再用邀請信流程開通，請用第 4 點的「複製登入說明」或「複製重設連結」。
+
+### 6. 修改老師 Email（`POST /api/teachers/email`，僅管理員）
+* 同時更新 `auth.users` 與 `teachers.email`，密碼不變、免重新驗證；新 Email 不可與其他老師重複，`teachers` 寫入失敗時會還原登入帳號 Email。
+* 資料庫 `rpc_update_teacher` 仍會擋下「已開通帳號變更 Email」，所以前端儲存時 Email 變更改走此 API，姓名 / 電話等其他欄位仍走 RPC。
+* 改自己（管理員）的 Email 不會被登出，下次登入改用新 Email。
+
+### 7. 部署與 Supabase 設定檢查
+* Vercel 環境變數：`NEXT_PUBLIC_SUPABASE_URL`、`NEXT_PUBLIC_SUPABASE_ANON_KEY`、`SUPABASE_SERVICE_ROLE_KEY`（僅伺服器）、`NEXT_PUBLIC_SITE_URL`（正式網址，連結以此為準）、選填 `TEACHER_INITIAL_PASSWORD`。
+* Supabase → Authentication → URL Configuration：Site URL 填正式網址；Redirect URLs 加入 `https://<網域>/auth/callback**`（本機測試加 `http://localhost:3000/auth/callback**`）。
+* Supabase → Authentication → SMTP Settings：內建信件服務每小時只能寄少數幾封，正式使用請設定自訂 SMTP，並完成寄件網域驗證。
+* 測試老師連結請用無痕視窗或另一台裝置：連結一點開就會把該瀏覽器登入成該老師，管理員頁面若仍開著，之後的儲存會因身分已換而失敗（「找不到對應的在職老師帳號」），登出後重新登入管理員即可。

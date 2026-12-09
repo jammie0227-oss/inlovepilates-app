@@ -29,7 +29,7 @@ export const generatePriorityConclusion = (teacherId: string, grid: Record<strin
   const dayHours: Record<string, number[]> = {};
 
   Object.entries(grid).forEach(([slotKey, data]) => {
-    if (data.all === teacherId || data.large === teacherId || data.small === teacherId) {
+    if (Array.isArray(data) && data.includes(teacherId)) {
       const [d, hStr] = slotKey.split('-');
       const h = parseInt(hStr, 10);
       if (!dayHours[d]) dayHours[d] = [];

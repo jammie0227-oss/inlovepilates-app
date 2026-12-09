@@ -837,7 +837,7 @@ export const INITIAL_STUDENTS: StudentItem[] = [
 const prioritySlots = (teacherId: string, days: string[], fromHour: number, toHour: number): PriorityGrid =>
   Object.fromEntries(
     days.flatMap(day =>
-      Array.from({ length: toHour - fromHour }, (_, i) => [`${day}-${fromHour + i}`, { all: teacherId }]),
+      Array.from({ length: toHour - fromHour }, (_, i) => [`${day}-${fromHour + i}`, [teacherId]]),
     ),
   );
 

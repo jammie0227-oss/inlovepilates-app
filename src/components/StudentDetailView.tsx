@@ -168,7 +168,7 @@ export default function StudentDetailView({
     const ok = await systemConfirm(
       `確定要清空學員「${student.name}」所有尚未開課的 ${stats.upcomingCount} 堂預排嗎？\n` +
       '清空後這些課堂會標記為已取消（不扣學員堂數），且不會自動順延補排。\n開課前 24 小時內的課堂會標註超時取消。',
-      '清空所有預排'
+      '清空預排'
     );
     if (ok) onClearUpcoming(student.id);
   };
@@ -234,7 +234,7 @@ export default function StudentDetailView({
                 disabled={stats.upcomingCount === 0}
                 className="bg-white text-rose-600 px-2.5 py-1 rounded-xl font-bold flex items-center gap-1 border border-rose-200 hover:bg-rose-50 transition shadow-2xs disabled:text-slate-300 disabled:border-slate-200 disabled:cursor-not-allowed disabled:hover:bg-white"
               >
-                <Trash2 className="w-3 h-3"/> 清空所有預排
+                <Trash2 className="w-3 h-3"/> 清空預排
               </button>
             )}
           </div>
@@ -346,6 +346,7 @@ export default function StudentDetailView({
               key={b.id}
               booking={b}
               now={now}
+              formerTeacherName={b.teacherId && b.teacherId !== student.teacherId ? (teachers?.[b.teacherId]?.name || '').replace(/ 老師|老師/g, '').trim() || undefined : undefined}
               onUpdateNote={onUpdateBookingNote}
               onZoomSignature={setZoomedSignature}
             />

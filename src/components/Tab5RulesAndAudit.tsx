@@ -5,6 +5,8 @@ import { formatDateWithDay, formatTimeStr } from '../constants';
 import { formatTimestamp, getLogSeverity, isLogReadBy, isLogVisibleTo, isPendingApproval, noticeToPlainText, REVIEW_TAG, ROOM_NAME } from '../utils/bookingRules';
 import { downloadCsv, toCsv } from '../utils/csv';
 import { NoticeText, RoomDot } from './RoomDot';
+import { exportAuditLogs } from '../utils/auditExport';
+import { MAX_PRIORITY_TEACHERS_PER_SLOT } from '../types';
 
 export default function Tab5RulesAndAudit({ 
   userRole, 
@@ -21,18 +23,14 @@ export default function Tab5RulesAndAudit({
   onMarkRead, 
   studioRules, 
   onSaveRules, 
+  onFetchFullAudit,
   showToast
 }: any) {
   const [slotModal, setSlotModal] = useState<string | null>(null);
-  // 指派彈窗草稿：同一時段「不限教室 / 大教室 / 小教室」只能擇一
-  const [slotDraft, setSlotDraft] = useState({ all: '', large: '', small: '' });
+  // 指派彈窗草稿：同一時段（不分教室）最多 2 位不同優先老師
+  const [slotDraft, setSlotDraft] = useState<string[]>([]);
   const openSlotModal = (slotKey: string) => {
-    const cur = priorityGrid[slotKey] || {};
-    setSlotDraft({
-      all: cur.all || '',
-      large: cur.all ? '' : cur.large || '',
-      small: cur.all || cur.large ? '' : cur.small || '',
-    });
+    setSlotDraft([...(priorityGrid[slotKey] || [])]);
     setSlotModal(slotKey);
   };
   const [expandLogs, setExpandLogs] = useState(false);
@@ -126,6 +124,20 @@ export default function Tab5RulesAndAudit({
 
     setExportMenuOpen(false);
     showToast(`已匯出 ${type === 'month' ? '當月' : '全部'} 系統復盤報表 (CSV)`);
+  };
+
+  /** 完整稽核匯出：讀取資料庫全部通知（含稽核還原紀錄），CSV / JSON */
+  const exportFullAudit = async (format: 'csv' | 'json') => {
+    setExportMenuOpen(false);
+    try {
+      showToast('正在讀取完整稽核日誌…');
+      const { rows, teacherNames } = await onFetchFullAudit();
+      if (rows.length === 0) return showToast('目前沒有任何紀錄可匯出');
+      const n = exportAuditLogs(rows, teacherNames, format);
+      showToast(`已匯出完整稽核日誌 ${n} 筆 (${format.toUpperCase()})`);
+    } catch (e) {
+      showToast(`匯出失敗：${e instanceof Error ? e.message : '請稍後再試'}`);
+    }
   };
 
   return (
@@ -279,7 +291,7 @@ export default function Tab5RulesAndAudit({
                   <Download className="w-4 h-4 text-emerald-600" />
                 </button>
                 {exportMenuOpen && (
-                  <div className="absolute right-0 mt-1 w-28 bg-white border border-slate-200 rounded-2xl shadow-xl z-30 overflow-hidden divide-y divide-slate-100 animate-in zoom-in-95">
+                  <div className="absolute right-0 mt-1 w-40 bg-white border border-slate-200 rounded-2xl shadow-xl z-30 overflow-hidden divide-y divide-slate-100 animate-in zoom-in-95">
                     <button 
                       onClick={() => exportCSV('month')} 
                       className="w-full text-left px-3 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 transition"
@@ -291,6 +303,18 @@ export default function Tab5RulesAndAudit({
                       className="w-full text-left px-3 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 transition"
                     >
                       全部紀錄
+                    </button>
+                    <button
+                      onClick={() => exportFullAudit('csv')}
+                      className="w-full text-left px-3 py-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 transition"
+                    >
+                      完整稽核 CSV
+                    </button>
+                    <button
+                      onClick={() => exportFullAudit('json')}
+                      className="w-full text-left px-3 py-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 transition"
+                    >
+                      完整稽核 JSON
                     </button>
                   </div>
                 )}
@@ -510,10 +534,7 @@ export default function Tab5RulesAndAudit({
                       </td>
                       {days.map(d => {
                         const slotKey = `${d}-${h}`;
-                        const slotData = priorityGrid[slotKey] || {};
-                        const allT = slotData.all ? teachers[slotData.all] : null;
-                        const largeT = slotData.large ? teachers[slotData.large] : null;
-                        const smallT = slotData.small ? teachers[slotData.small] : null;
+                        const slotTeachers = ((priorityGrid[slotKey] || []) as string[]).map(id => teachers[id]).filter(Boolean);
 
                         return (
                           <td 
@@ -523,37 +544,15 @@ export default function Tab5RulesAndAudit({
                               userRole === 'admin' ? 'cursor-pointer hover:bg-rose-50/80' : ''
                             }`}
                           >
-                            {allT ? (
-                              <div className="flex justify-center items-center">
+                            <div className="flex justify-center items-center gap-0.5">
+                              {slotTeachers.map((t: any) => (
                                 <span
-                                  className={`w-5 h-2 rounded-full ${allT.color} shadow-2xs ring-1 ring-white`}
-                                  title={`不限教室: ${allT.name}`}
+                                  key={t.id}
+                                  className={`${slotTeachers.length > 1 ? 'w-2.5' : 'w-5'} h-2 rounded-full ${t.color} shadow-2xs ring-1 ring-white`}
+                                  title={`優先老師（不分教室）: ${t.name}`}
                                 />
-                              </div>
-                            ) : (
-                            <div className="grid grid-cols-2 gap-0.5 w-full max-w-[24px] mx-auto items-center justify-center">
-                              <div className="flex justify-end items-center">
-                                {largeT ? (
-                                  <span 
-                                    className={`w-2 h-2 rounded-full ${largeT.color} shadow-2xs ring-1 ring-white`} 
-                                    title={`大教室: ${largeT.name}`} 
-                                  />
-                                ) : smallT ? (
-                                  <span title="小教室已設優先" className="flex"><Lock className="w-2 h-2 text-slate-300" /></span>
-                                ) : null}
-                              </div>
-                              <div className="flex justify-start items-center">
-                                {largeT ? (
-                                  <span title="大教室已設優先" className="flex"><Lock className="w-2 h-2 text-slate-300" /></span>
-                                ) : smallT ? (
-                                  <span 
-                                    className={`w-2 h-2 rounded-full ${smallT.color} shadow-2xs ring-1 ring-white`} 
-                                    title={`小教室: ${smallT.name}`} 
-                                  />
-                                ) : null}
-                              </div>
+                              ))}
                             </div>
-                            )}
                           </td>
                         );
                       })}
@@ -615,57 +614,48 @@ export default function Tab5RulesAndAudit({
               </button>
             </div>
             
-            <div className="space-y-3.5">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1.5">🏠 不限教室（依課程決定）優先老師</label>
-                <select
-                  value={slotDraft.all}
-                  disabled={!!slotDraft.large || !!slotDraft.small}
-                  onChange={e => setSlotDraft(d => ({ ...d, all: e.target.value }))}
-                  className="w-full border border-slate-200 rounded-xl p-2.5 font-bold bg-white outline-none focus:ring-1 focus:ring-rose-400 transition shadow-2xs disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
-                >
-                  <option value="">{slotDraft.large ? '大教室已設優先' : slotDraft.small ? '小教室已設優先' : '(無 / 留空)'}</option>
-                  {activeTeachers.map((t: any) => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>
+            <div className="space-y-3">
+              <p className="text-slate-500 leading-relaxed">
+                優先時段不分教室（大、小教室共用）。同一個時段最多可指派 {MAX_PRIORITY_TEACHERS_PER_SLOT} 位不同老師。
+              </p>
+              <div className="flex flex-wrap gap-2 min-h-8">
+                {slotDraft.length === 0 && <span className="text-slate-400 font-bold">尚未指派優先老師</span>}
+                {slotDraft.map(id => {
+                  const t = teachers[id];
+                  return (
+                    <span key={id} className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full font-bold ${t?.bgLight || 'bg-slate-100'} ${t?.text || 'text-slate-700'} border border-white shadow-2xs`}>
+                      <span className={`w-2.5 h-2.5 rounded-full ${t?.color || 'bg-slate-400'}`} />
+                      {t?.name || '未知老師'}
+                      <button
+                        type="button"
+                        onClick={() => setSlotDraft(d => d.filter(x => x !== id))}
+                        className="p-0.5 rounded-full hover:bg-white/70 transition"
+                        title="移除"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  );
+                })}
               </div>
-
-              <div>
-                <label className="font-bold text-purple-700 block mb-1.5 flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-full bg-purple-500 shadow-2xs"></span> 🏛️ 大教室優先老師
-                </label>
-                <select 
-                  value={slotDraft.large} 
-                  disabled={!!slotDraft.all || !!slotDraft.small}
-                  onChange={e => setSlotDraft(d => ({ ...d, large: e.target.value }))}
-                  className="w-full border border-slate-200 rounded-xl p-2.5 font-bold bg-white outline-none focus:ring-1 focus:ring-purple-400 transition shadow-2xs disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
-                >
-                  <option value="">{slotDraft.all ? '已設不限教室' : slotDraft.small ? '小教室已設優先' : '(無 / 留空)'}</option>
-                  {activeTeachers.map((t: any) => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>
-              </div>
-              
-              <div>
-                <label className="font-bold text-emerald-700 block mb-1.5 flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-2xs"></span> 🧘 小教室優先老師
-                </label>
-                <select 
-                  value={slotDraft.small} 
-                  disabled={!!slotDraft.all || !!slotDraft.large}
-                  onChange={e => setSlotDraft(d => ({ ...d, small: e.target.value }))}
-                  className="w-full border border-slate-200 rounded-xl p-2.5 font-bold bg-white outline-none focus:ring-1 focus:ring-emerald-400 transition shadow-2xs disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
-                >
-                  <option value="">{slotDraft.all ? '已設不限教室' : slotDraft.large ? '大教室已設優先' : '(無 / 留空)'}</option>
-                  {activeTeachers.map((t: any) => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>
-              </div>
+              <select
+                value=""
+                disabled={slotDraft.length >= MAX_PRIORITY_TEACHERS_PER_SLOT}
+                onChange={e => {
+                  const v = e.target.value;
+                  if (v) setSlotDraft(d => (d.includes(v) || d.length >= MAX_PRIORITY_TEACHERS_PER_SLOT ? d : [...d, v]));
+                }}
+                className="w-full border border-slate-200 rounded-xl p-2.5 font-bold bg-white outline-none focus:ring-1 focus:ring-rose-400 transition shadow-2xs disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+              >
+                <option value="">
+                  {slotDraft.length >= MAX_PRIORITY_TEACHERS_PER_SLOT ? `已達上限 ${MAX_PRIORITY_TEACHERS_PER_SLOT} 位` : '＋ 新增優先老師…'}
+                </option>
+                {activeTeachers.filter((t: any) => !slotDraft.includes(t.id)).map((t: any) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
             </div>
-            
+
             <div className="flex gap-2 pt-3 border-t border-slate-100">
               <button 
                 onClick={() => setSlotModal(null)} 
@@ -675,16 +665,13 @@ export default function Tab5RulesAndAudit({
               </button>
               <button 
                 onClick={() => {
-                  const aVal = slotDraft.all;
-                  const lVal = aVal ? '' : slotDraft.large;
-                  const sVal = aVal || lVal ? '' : slotDraft.small;
-                  const cur = priorityGrid[slotModal] || {};
-                  const changed = (cur.all || '') !== aVal || (cur.large || '') !== lVal || (cur.small || '') !== sVal;
+                  const cur = (priorityGrid[slotModal] || []) as string[];
+                  const changed = cur.length !== slotDraft.length || cur.some(id => !slotDraft.includes(id));
                   if (changed) {
-                    onSavePriority({
-                      ...priorityGrid,
-                      [slotModal]: { all: aVal || undefined, large: lVal || undefined, small: sVal || undefined },
-                    });
+                    const next = { ...priorityGrid };
+                    if (slotDraft.length === 0) delete next[slotModal];
+                    else next[slotModal] = slotDraft;
+                    onSavePriority(next);
                   }
                   setSlotModal(null);
                   if (changed) showToast('優先時段更新中…');

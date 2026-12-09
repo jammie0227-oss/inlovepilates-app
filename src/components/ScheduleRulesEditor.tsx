@@ -2,7 +2,7 @@
 import React from 'react';
 import { Plus, X } from 'lucide-react';
 import type { StudentRule, TeacherProfile } from '../types';
-import { BUSINESS_MINUTES, DAY_HOURS, getDefaultRoomForSchedule, findOtherPriorityOwner, needsPriorityReview, priorityInfoHint, priorityReviewHint, type PriorityGrid } from '../utils/bookingRules';
+import { BUSINESS_MINUTES, DAY_HOURS, getDefaultRoomForSchedule, findOtherPriorityOwners, priorityOwnerNames, needsPriorityReview, priorityInfoHint, priorityReviewHint, type PriorityGrid } from '../utils/bookingRules';
 
 export interface ScheduleSettings {
   noRegularRule: boolean;
@@ -112,15 +112,16 @@ export default function ScheduleRulesEditor({ value, onChange, today, teacherId,
             const [hStr, mStr] = (r.time || '10:00').split(':');
             // 以該組規則「起始排課日」之後第一個符合星期的日期，判定 14 天內 / 外
             const firstDate = dateForWeekday(r.startDate && r.startDate > today ? r.startDate : today, r.day);
-            const ownerId = priorityGrid
-              ? findOtherPriorityOwner({
+            const ownerIds = priorityGrid
+              ? findOtherPriorityOwners({
                   dateStr: firstDate,
                   startHour: parseInt(hStr, 10), startMin: parseInt(mStr, 10),
                   roomType: r.roomType, teacherId, priorityGrid,
                 })
-              : undefined;
+              : [];
+            const ownerId = ownerIds[0];
             const needsReview = needsPriorityReview({ dateStr: firstDate, today, userRole, priorityOwnerId: ownerId });
-            const ownerName = ownerId ? (teachers[ownerId]?.name || '其他老師').replace(/ 老師|老師/g, '').trim() : '';
+            const ownerName = priorityOwnerNames(ownerIds, teachers);
             return (
               <div key={r.id} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2 relative shadow-2xs">
                 {rules.length > 1 && (

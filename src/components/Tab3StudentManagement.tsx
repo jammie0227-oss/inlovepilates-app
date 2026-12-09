@@ -12,6 +12,7 @@ import { formatStudentSchedule, isArchivedStudent, archiveConfirmMessage, DAY_HO
 import BookingCheckCard from './BookingCheckCard';
 import ScheduleRulesEditor, { type ScheduleSettings } from './ScheduleRulesEditor';
 import { useNow } from '../utils/useToday';
+import PrivacyLockToggle from './PrivacyLockToggle';
 import { systemAlert, systemConfirm } from '../utils/systemAlert';
 
 // 維持原有引用相容：StudentDetailView 已拆分至獨立檔案
@@ -45,8 +46,11 @@ export default function Tab3StudentManagement({
 }: any) {
   const now = useNow();
   const [archivedOpen, setArchivedOpen] = useState(false);
-  const [sortField, setSortField] = useState<'name' | 'next'>('name');
-  const [sortDesc, setSortDesc] = useState(false);
+  // 兩個清單各自獨立排序；預設：下一堂上課時間由近到遠，沒有未來預約的排最後
+  type SortKey = 'next' | 'name' | 'teacher' | 'credits';
+  type SortState = { key: SortKey; desc: boolean };
+  const [ownSort, setOwnSort] = useState<SortState>({ key: 'next', desc: false });
+  const [otherSort, setOtherSort] = useState<SortState>({ key: 'next', desc: false });
 
   // 新增學員彈窗狀態
   const [createMode, setCreateMode] = useState<'trial' | 'regular'>('trial');
@@ -78,33 +82,56 @@ export default function Tab3StudentManagement({
 
   const myStudents = useMemo(() => students.filter((s: any) => s.teacherId === currentUserId), [students, currentUserId]);
 
-  const sortedActive = useMemo(() => {
-    // 透過 Set 進行嚴格 ID 防呆去重，重複項直接濾除，解決報錯與雙重渲染
-    const seenIds = new Set<string>();
-    const list = myStudents.filter((s: any) => {
-      if (isArchivedStudent(s)) return false;
-      if (seenIds.has(s.id)) return false;
-      seenIds.add(s.id);
-      return true;
-    });
+  const teacherLabel = (id: string) => (teachers?.[id]?.name || '').replace(/ 老師|老師/g, '').trim();
 
-    // 下堂課與逾期提示一律由共用堂數計算機推導；沒有預排者排在最後
-    const rows = list.map((s: any) => ({ ...s, stats: calculateStudentStats(bookings, s, now) }));
-    const nextKey = ({ stats: { nextLesson: next } }: any) => next
-      ? `${next.date} ${formatTimeStr(next.startHour, next.startMin)}`
-      : '';
+  /** 去重、排除封存，附上堂數統計（下堂課 / 逾期），再依排序狀態排序 */
+  const buildRows = (list: any[], sort: SortState) => {
+    const seenIds = new Set<string>();
+    const rows = list
+      .filter((s: any) => {
+        if (isArchivedStudent(s) || seenIds.has(s.id)) return false;
+        seenIds.add(s.id);
+        return true;
+      })
+      .map((s: any) => ({ ...s, stats: calculateStudentStats(bookings, s, now) }));
+    const nextKey = (r: any) => (r.stats.nextLesson
+      ? `${r.stats.nextLesson.date} ${formatTimeStr(r.stats.nextLesson.startHour, r.stats.nextLesson.startMin)}`
+      : '');
     rows.sort((a: any, b: any) => {
       // 依下堂課排序時，未排定者不論升降冪一律排在最後
-      if (sortField === 'next') {
+      if (sort.key === 'next') {
         const unscheduled = Number(!a.stats.nextLesson) - Number(!b.stats.nextLesson);
         if (unscheduled !== 0) return unscheduled;
       }
-      const valA = sortField === 'name' ? a.name : nextKey(a);
-      const valB = sortField === 'name' ? b.name : nextKey(b);
-      return sortDesc ? valB.localeCompare(valA) : valA.localeCompare(valB);
+      let cmp = 0;
+      if (sort.key === 'name') cmp = a.name.localeCompare(b.name, 'zh-Hant');
+      else if (sort.key === 'teacher') cmp = teacherLabel(a.teacherId).localeCompare(teacherLabel(b.teacherId), 'zh-Hant');
+      else if (sort.key === 'credits') cmp = a.credits - b.credits;
+      else cmp = nextKey(a).localeCompare(nextKey(b));
+      if (cmp === 0) cmp = a.name.localeCompare(b.name, 'zh-Hant');
+      return sort.desc ? -cmp : cmp;
     });
     return rows;
-  }, [myStudents, bookings, now, sortField, sortDesc]);
+  };
+
+  const sortedActive = useMemo(
+    () => buildRows(myStudents, ownSort),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [myStudents, bookings, now, ownSort, teachers],
+  );
+
+  // 管理員：其他老師的學生（僅鎖頭開啟 = 已開放者；上鎖的學生不顯示）
+  const otherStudents = useMemo(
+    () => (userRole === 'admin'
+      ? students.filter((s: any) => s.teacherId !== currentUserId && s.isSharedWithAdmin !== false)
+      : []),
+    [students, currentUserId, userRole],
+  );
+  const sortedOthers = useMemo(
+    () => buildRows(otherStudents, otherSort),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [otherStudents, bookings, now, otherSort, teachers],
+  );
 
   const archivedStudents = useMemo(() => myStudents.filter(isArchivedStudent), [myStudents]);
 
@@ -136,9 +163,13 @@ export default function Tab3StudentManagement({
     showToast(`學員 [${s.name}] 已移至封存`);
   };
 
-  const handleSort = (field: 'name' | 'next') => {
-    if (sortField === field) setSortDesc(!sortDesc);
-    else { setSortField(field); setSortDesc(false); }
+  const toggleSort = (setSort: React.Dispatch<React.SetStateAction<SortState>>, key: SortKey) =>
+    setSort(cur => (cur.key === key ? { key, desc: !cur.desc } : { key, desc: false }));
+
+  const handleToggleLock = (s: any) => {
+    const nextShared = s.isSharedWithAdmin === false;
+    onUpdateStudent({ id: s.id, isSharedWithAdmin: nextShared });
+    showToast(nextShared ? `學員 [${s.name}] 已開放給管理員 🔓` : `學員 [${s.name}] 已上鎖 🔒，管理員看不到`);
   };
 
   // 儲存新增學員：建檔、期初堂數、體驗課預約（與建檔同一交易）與正式學員自動排課都由伺服器端 RPC 完成
@@ -204,30 +235,37 @@ export default function Tab3StudentManagement({
     }
   };
 
-  return (
-    <div className="space-y-4 h-full flex flex-col pb-6">
-      <div className="flex-1 overflow-y-auto bg-white rounded-2xl border border-slate-200 shadow-2xs">
+  const renderTable = (
+    rows: any[],
+    sort: SortState,
+    setSort: React.Dispatch<React.SetStateAction<SortState>>,
+    opts: { showTeacher: boolean; showLock: boolean; empty: string; grow: boolean },
+  ) => {
+    const arrow = (k: SortKey) => (sort.key === k ? (sort.desc ? '▼' : '▲') : '');
+    const colCount = 4 + Number(opts.showTeacher) + Number(opts.showLock);
+    const thSort = 'py-3 px-3 cursor-pointer hover:bg-slate-100 transition whitespace-nowrap';
+    return (
+      <div className={`${opts.grow ? 'flex-1' : ''} overflow-x-auto overflow-y-auto bg-white rounded-2xl border border-slate-200 shadow-2xs`}>
         <table className="w-full text-left border-collapse text-xs relative">
           <thead className="sticky top-0 bg-slate-50 z-10">
-            {/* 表頭徹底移除「類別」，僅保留 姓名、下堂課、剩餘堂數、封存開關 */}
             <tr className="text-slate-500 font-bold border-b border-slate-200 text-[11px] select-none">
-              <th className="py-3 px-3 cursor-pointer hover:bg-slate-100 transition" onClick={() => handleSort('name')}>
-                姓名 {sortField === 'name' ? (sortDesc ? '▼' : '▲') : ''}
-              </th>
-              <th className="py-3 px-3 cursor-pointer hover:bg-slate-100 transition" onClick={() => handleSort('next')}>
-                下堂課 {sortField === 'next' ? (sortDesc ? '▼' : '▲') : ''}
-              </th>
-              <th className="py-3 px-3 text-right whitespace-nowrap">剩餘堂數</th>
-              <th className="py-3 px-3 text-center whitespace-nowrap">封存</th>
+              <th className={thSort} onClick={() => toggleSort(setSort, 'name')}>姓名 {arrow('name')}</th>
+              {opts.showTeacher && (
+                <th className={thSort} onClick={() => toggleSort(setSort, 'teacher')}>老師 {arrow('teacher')}</th>
+              )}
+              <th className={thSort} onClick={() => toggleSort(setSort, 'next')}>下堂課 {arrow('next')}</th>
+              <th className={`${thSort} text-right`} onClick={() => toggleSort(setSort, 'credits')}>剩餘堂數 {arrow('credits')}</th>
+              {opts.showLock && <th className="py-3 pl-2 pr-1 w-px text-center whitespace-nowrap">隱私</th>}
+              <th className="py-3 pl-1 pr-3 w-px text-center whitespace-nowrap">封存</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 font-mono">
-            {sortedActive.length === 0 && (
-              <tr><td colSpan={4}className="text-center py-8 text-slate-400 font-sans font-bold">目前無學員資料</td></tr>
+            {rows.length === 0 && (
+              <tr><td colSpan={colCount} className="text-center py-8 text-slate-400 font-sans font-bold">{opts.empty}</td></tr>
             )}
-            {sortedActive.map((s: any) => {
+            {rows.map((s: any) => {
               const next = s.stats.nextLesson;
-
+              const t = teachers?.[s.teacherId];
               return (
                 <tr key={s.id} onClick={() => onSelectStudent(s.id)} className="hover:bg-rose-50/50 transition cursor-pointer">
                   <td className="py-3.5 px-3 font-sans font-bold text-slate-800">
@@ -245,6 +283,14 @@ export default function Tab3StudentManagement({
                       {s.isTrial && <span className="text-[9px] bg-emerald-100 text-emerald-700 px-1.5 py-0.2 rounded font-bold">🌱 體驗客</span>}
                     </div>
                   </td>
+                  {opts.showTeacher && (
+                    <td className="py-3.5 px-3 font-sans">
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${t?.bgLight || 'bg-slate-100'} ${t?.text || 'text-slate-600'}`}>
+                        <span className={`w-2 h-2 rounded-full ${t?.color || 'bg-slate-400'}`} />
+                        {teacherLabel(s.teacherId) || '—'}
+                      </span>
+                    </td>
+                  )}
                   <td className="py-3.5 px-3 font-sans font-bold text-slate-800">
                     <div className="flex flex-col gap-0.5">
                       <span>{next ? `${formatDateWithDay(next.date)} ${formatTimeStr(next.startHour, next.startMin)}` : '未排定'}</span>
@@ -254,8 +300,13 @@ export default function Tab3StudentManagement({
                   <td className={`py-3.5 px-3 text-right font-black ${s.credits <= 5 ? 'text-rose-600 bg-rose-50/60' : 'text-slate-800'}`}>
                     {s.credits}
                   </td>
+                  {opts.showLock && (
+                    <td className="py-3.5 pl-2 pr-1 w-px text-center cursor-default" onClick={e => e.stopPropagation()}>
+                      <PrivacyLockToggle isShared={s.isSharedWithAdmin !== false} name={s.name} onToggle={() => handleToggleLock(s)} />
+                    </td>
+                  )}
                   {/* 整格攔截點擊，避免誤觸開關周圍時進入詳情頁 */}
-                  <td className="py-3.5 px-3 text-center cursor-default" onClick={e => e.stopPropagation()}>
+                  <td className="py-3.5 pl-1 pr-3 w-px text-center cursor-default" onClick={e => e.stopPropagation()}>
                     <ArchiveToggle archived={false} name={s.name} onToggle={() => handleToggleArchive(s)} />
                   </td>
                 </tr>
@@ -264,6 +315,24 @@ export default function Tab3StudentManagement({
           </tbody>
         </table>
       </div>
+    );
+  };
+
+  return (
+    <div className="space-y-4 h-full flex flex-col pb-6">
+      {userRole === 'admin' && (
+        <h3 className="text-xs font-black text-slate-700 px-1">我的學生（{sortedActive.length} 位）</h3>
+      )}
+      {renderTable(sortedActive, ownSort, setOwnSort, { showTeacher: false, showLock: userRole !== 'admin', empty: '目前無學員資料', grow: userRole !== 'admin' })}
+
+      {userRole === 'admin' && (
+        <>
+          <h3 className="text-xs font-black text-slate-700 px-1 pt-1">
+            其他老師的學生（已開放）<span className="text-slate-400 font-bold">（{sortedOthers.length} 位・🔒 上鎖者不顯示）</span>
+          </h3>
+          {renderTable(sortedOthers, otherSort, setOtherSort, { showTeacher: true, showLock: false, empty: '目前沒有其他老師開放的學員', grow: false })}
+        </>
+      )}
 
       {/* 已封存學員名單 */}
       <div className="shrink-0 bg-white rounded-2xl border border-slate-200 shadow-2xs px-3 py-2">

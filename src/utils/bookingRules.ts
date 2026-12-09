@@ -429,6 +429,8 @@ export interface TimeConstraintResult {
   reason?: string;
   /** 他人優先時段的老師；14 天內直接生效時呼叫端須發通知提醒該老師 */
   priorityOwnerId?: string;
+  /** 該時段全部他人優先老師（最多 2 位） */
+  priorityOwnerIds?: string[];
 }
 
 /** 非優先審核自動核准結案註記 */
@@ -457,16 +459,16 @@ export const diffDays = (a: string, b: string): number =>
   Math.round((parseDate(a).getTime() - parseDate(b).getTime()) / 86400000);
 
 /**
- * 該堂課「完整區間」(start ~ start+duration) 涵蓋的每個整點格，
- * 逐格比對 priorityGrid，回傳不是 teacherId 的優先老師（無則 undefined）。
+ * 該堂課「完整區間」(start ~ start+duration) 涵蓋的每個整點格，逐格比對 priorityGrid
+ * （每格最多 2 位優先老師、不分教室）。若某格的優先老師名單含 teacherId，該格視為自己的優先時段（不計他人）；
+ * 否則該格全部優先老師皆為「他人優先」。回傳所有他人優先老師（依時段先後、去重）。
  * 例：10:30 開始的 50 分鐘課涵蓋 10 點與 11 點兩格。
  */
-export const findOtherPriorityOwner = ({
+export const findOtherPriorityOwners = ({
   dateStr,
   startHour,
   startMin,
   durationMins = DEFAULT_DURATION_MINS,
-  roomType,
   teacherId,
   priorityGrid,
 }: {
@@ -474,23 +476,35 @@ export const findOtherPriorityOwner = ({
   startHour: number;
   startMin: number;
   durationMins?: number;
+  /** 保留舊呼叫端相容：優先時段不分教室，此參數不影響結果 */
   roomType?: RoomType;
   teacherId: string;
   priorityGrid: PriorityGrid;
-}): string | undefined => {
+}): string[] => {
   const dayName = ['日', '一', '二', '三', '四', '五', '六'][parseDate(dateStr).getDay()];
   const s = startHour * 60 + startMin;
   const firstHour = Math.floor(s / 60);
   const lastHour = Math.floor((s + durationMins - 1) / 60);
+  const out: string[] = [];
   for (let h = firstHour; h <= lastHour; h++) {
-    const slot = priorityGrid[`${dayName}-${h}`] || {};
-    // 「不限教室」(all) 同時涵蓋大、小教室
-    const owners = roomType ? [slot.all, slot[roomType]] : [slot.all, slot.large, slot.small];
-    const other = owners.find(o => o && o !== teacherId);
-    if (other) return other;
+    const owners = priorityGrid[`${dayName}-${h}`] || [];
+    if (owners.includes(teacherId)) continue;
+    for (const o of owners) if (!out.includes(o)) out.push(o);
   }
-  return undefined;
+  return out;
 };
+
+/** 第一位他人優先老師（無則 undefined） */
+export const findOtherPriorityOwner = (
+  args: Parameters<typeof findOtherPriorityOwners>[0],
+): string | undefined => findOtherPriorityOwners(args)[0];
+
+/** 把老師 id 清單轉成顯示用姓名（以「、」連接） */
+export const priorityOwnerNames = (
+  ids: string[] | undefined,
+  teachers: Record<string, { name: string }>,
+): string =>
+  (ids ?? []).map(id => (teachers[id]?.name || '其他老師').replace(/ 老師|老師/g, '').trim()).join('、');
 
 /** 一般老師預約他人優先時段且距上課 14 天（含）以上 → 需送審 */
 export const needsPriorityReview = ({
@@ -543,9 +557,10 @@ export const checkBookingTimeConstraints = ({
 
   // 2. 優先時段：以完整區間逐格比對。距上課 >= 14 天，其他一般老師可預約但需送審；
   //    14 天內直接生效，回傳 priorityOwnerId 供呼叫端通知該老師。
-  const priorityOwnerId = findOtherPriorityOwner({
+  const priorityOwnerIds = findOtherPriorityOwners({
     dateStr, startHour, startMin, durationMins, roomType, teacherId, priorityGrid,
   });
+  const priorityOwnerId = priorityOwnerIds[0];
 
   if (needsPriorityReview({ dateStr, today, userRole: priorityRole, priorityOwnerId })) {
     return {
@@ -554,10 +569,11 @@ export const checkBookingTimeConstraints = ({
       code: 'non_priority',
       reason: '此時段為其他老師的優先時段（14 天前預約），送出後需經管理員審核',
       priorityOwnerId,
+      priorityOwnerIds,
     };
   }
 
-  return { allowed: true, requiresReview: false, code: 'ok', priorityOwnerId };
+  return { allowed: true, requiresReview: false, code: 'ok', priorityOwnerId, priorityOwnerIds };
 };
 
 // ------------------------------------------
@@ -601,6 +617,8 @@ export interface ValidateBookingResult {
   autoSwaps: AutoSwapItem[];
   /** 他人優先時段提醒 */
   priorityOwnerId?: string;
+  /** 該時段全部他人優先老師（最多 2 位，供提示顯示所有姓名） */
+  priorityOwnerIds?: string[];
   /** 開課時間已過（過去時段）：直接寫入課表，呼叫端僅作提醒 */
   isPastSlot: boolean;
   quota: QuotaInfo;
@@ -688,6 +706,7 @@ export const validateAndBuildBooking = ({
   // 2. 時間限制
   let requiresReview = false;
   let priorityOwnerId: string | undefined;
+  let priorityOwnerIds: string[] | undefined;
   if (!skipTimeConstraints) {
     const tc = checkBookingTimeConstraints({
       dateStr: input.date,
@@ -708,6 +727,7 @@ export const validateAndBuildBooking = ({
     }
     requiresReview = tc.requiresReview;
     priorityOwnerId = tc.priorityOwnerId;
+    priorityOwnerIds = tc.priorityOwnerIds;
   } else {
     // 僅改教室：不可藉由換教室繞過他人優先時段送審
     const original = bookings.find(b => b.id === excludeBookingId);
@@ -781,6 +801,7 @@ export const validateAndBuildBooking = ({
     notices,
     autoSwaps,
     priorityOwnerId,
+    priorityOwnerIds,
     isPastSlot: hoursUntilLesson(input.date, input.startHour, input.startMin) <= 0,
     quota,
   };

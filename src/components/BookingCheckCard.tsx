@@ -1,6 +1,6 @@
 import React from 'react';
 import type { TeacherProfile } from '../types';
-import { priorityInfoHint, priorityReviewHint, type ValidateBookingResult } from '../utils/bookingRules';
+import { priorityOwnerNames, priorityInfoHint, priorityReviewHint, type ValidateBookingResult } from '../utils/bookingRules';
 
 const ERROR_CLS = 'rounded-2xl border-2 border-rose-400 bg-rose-50 p-3 font-black text-rose-700 leading-relaxed whitespace-pre-line';
 const INFO_CLS = 'rounded-2xl border border-amber-300 bg-amber-50 p-3 font-bold text-amber-800 leading-relaxed';
@@ -16,9 +16,7 @@ export default function BookingCheckCard({
   teachers: Record<string, TeacherProfile>;
 }) {
   if (!result) return null;
-  const ownerName = result.priorityOwnerId
-    ? (teachers[result.priorityOwnerId]?.name || '其他老師').replace(/ 老師|老師/g, '').trim()
-    : '';
+  const ownerName = priorityOwnerNames(result.priorityOwnerIds ?? (result.priorityOwnerId ? [result.priorityOwnerId] : []), teachers);
 
   return (
     <div className="space-y-2 text-xs">

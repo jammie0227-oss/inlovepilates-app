@@ -116,11 +116,15 @@ export default function Tab1StudioCalendar({
   };
   // 優先時段：僅極淺專屬底色（墊在課堂卡片下方，不攔截點擊）
   const priorityTint = (dateStr: string, h: number, room: 'large' | 'small') => {
-    const slot = priorityGrid[`${getDayOfWeek(dateStr)}-${h}`];
-    const teacherId = slot?.all || slot?.[room]; // 不限教室：大、小教室同時顯示
-    const t = teacherId ? teachers[teacherId] : undefined;
-    if (!t) return null;
-    return <div className={`absolute inset-0 pointer-events-none opacity-25 ${t.bgLight}`} />;
+    // 不分教室：大、小教室同時顯示；同一時段 2 位老師時左右各半顯示各自代表色
+    void room;
+    const owners = (priorityGrid[`${getDayOfWeek(dateStr)}-${h}`] || []).map(id => teachers[id]).filter(Boolean);
+    if (owners.length === 0) return null;
+    return (
+      <div className="absolute inset-0 pointer-events-none flex opacity-25">
+        {owners.map(t => <div key={t.id} className={`flex-1 ${t.bgLight}`} />)}
+      </div>
+    );
   };
 
   const weekScrollRef = useRef<HTMLDivElement>(null);

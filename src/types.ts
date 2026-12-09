@@ -67,6 +67,8 @@ export interface StudentItem {
   autoRescheduleOnCancel: boolean;
   status: 'active' | 'archived';
   purchases?: PurchaseRecord[];
+  /** 隱私鎖頭：true = 🔓 開放給管理員檢視（預設）；false = 🔒 上鎖，管理員的「其他老師的學生」清單不顯示 */
+  isSharedWithAdmin?: boolean;
 }
 
 export interface BookingItem {
@@ -235,12 +237,8 @@ export interface ScheduleEngineResult {
   }[];
 }
 
-// 優先時段：同一組「星期-小時」只能擇一指派（大教室 / 小教室 / 不限教室）
-export interface PrioritySlot {
-  large?: string;
-  small?: string;
-  /** 不限教室（依課程決定）：大、小教室皆為該老師優先 */
-  all?: string;
-}
-/** key 格式：`${星期}-${小時}`，例如 '二-9' */
-export type PriorityGrid = Record<string, PrioritySlot>;
+// 優先時段：不分教室，同一組「星期-小時」最多 2 位不同優先老師（老師 id 陣列）
+/** key 格式：`${星期}-${小時}`，例如 '二-9'；值為優先老師 id（最多 2 位） */
+export type PriorityGrid = Record<string, string[]>;
+/** 同一時段優先老師上限 */
+export const MAX_PRIORITY_TEACHERS_PER_SLOT = 2;

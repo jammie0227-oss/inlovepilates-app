@@ -8,6 +8,7 @@ import {
   callRpc,
   errorMessage,
   loadAllData,
+  fetchAllNotificationsForExport,
   RpcError,
   priorityGridToSlots,
   ruleToInput,
@@ -33,6 +34,7 @@ import {
 
 import Tab1StudioCalendar from '../components/Tab1StudioCalendar';
 import Tab2PersonalSchedule from '../components/Tab2PersonalSchedule';
+import PrivacyLockToggle from '../components/PrivacyLockToggle';
 import Tab3StudentManagement, { StudentDetailView } from '../components/Tab3StudentManagement';
 import Tab4TeachersManagement, { TeacherDetailView } from '../components/Tab4TeachersManagement';
 import Tab5RulesAndAudit from '../components/Tab5RulesAndAudit';
@@ -283,9 +285,10 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
     if (!cur) return false;
     const labels: Record<string, string> = {
       note: '備註', rules: '排課規則', name: '姓名', phone: '電話', teacherId: '負責老師', status: '狀態',
-      noRegularRule: '排課模式', autoRescheduleOnCancel: '取消時自動順延補排',
+      noRegularRule: '排課模式', autoRescheduleOnCancel: '取消時自動順延補排', isSharedWithAdmin: '隱私鎖頭',
     };
-    const comparable = (k: string, v: unknown) => JSON.stringify(k === 'noRegularRule' ? !!v : v ?? null);
+    const comparable = (k: string, v: unknown) =>
+      JSON.stringify(k === 'noRegularRule' ? !!v : k === 'isSharedWithAdmin' ? v !== false : v ?? null);
     // 預設課程類別 / 課程類別由固定時段推得（資料庫沒有對應欄位），不單獨寫入
     const changes = Object.keys(patch)
       .filter(k => k !== 'id' && k !== 'defaultLessonType' && k !== 'lessonType')
@@ -303,6 +306,10 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
         const onOff = (v: unknown) => (v ? '開啟' : '關閉');
         return `${labels[k]}：${onOff(cur.autoRescheduleOnCancel)} ➔ ${onOff(patch[k])}`;
       }
+      if (k === 'isSharedWithAdmin') {
+        const lock = (v: unknown) => (v === false ? '🔒 上鎖（管理員不可見）' : '🔓 開放給管理員');
+        return `${labels[k]}：${lock(cur.isSharedWithAdmin)} ➔ ${lock(patch[k])}`;
+      }
       if (k === 'rules') return `${labels[k]}：${formatRules((cur as any)[k])} ➔ ${formatRules(patch[k])}`;
       if (k === 'note') return `${labels[k]}：${(cur as any)[k] || '（空）'} ➔ ${patch[k] || '（空）'}`;
       if (k === 'teacherId') return `${labels[k]}：${teachers[cur.teacherId]?.name ?? '—'} ➔ ${teachers[patch[k]]?.name ?? '—'}`;
@@ -318,6 +325,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
       else if (k === 'status') dbPatch.status = patch.status;
       else if (k === 'noRegularRule') dbPatch.schedule_mode = patch.noRegularRule ? 'flexible' : 'fixed';
       else if (k === 'autoRescheduleOnCancel') dbPatch.auto_reschedule_on_cancel = !!patch.autoRescheduleOnCancel;
+      else if (k === 'isSharedWithAdmin') dbPatch.is_shared_with_admin = patch.isSharedWithAdmin !== false;
       else if (k === 'rules') dbPatch.rules = (patch.rules ?? []).map(ruleToInput) as unknown as Json;
     }
     // 切換排課模式時，規則一併送出，避免伺服器端以舊規則判斷
@@ -586,6 +594,23 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
       ...res.skipped_conflicts.map(c => `略過 ${c.date} 週${DAY_LABELS[c.weekday] ?? ''} ${c.time}：${c.message}`),
       ...(res.shortfall > 0 ? [`尚有 ${res.shortfall} 堂因時段衝突或超過預約上限而未排入`] : []),
     ];
+    // 稽核：自動排課略過的衝堂 / 未排入堂數（資料庫看不到「沒排進去」的紀錄，由前端回報）
+    if (res.skipped_conflicts.length > 0 || res.shortfall > 0) {
+      try {
+        await callRpc(supabase, 'rpc_log_audit', {
+          p_event: 'auto_schedule.skipped',
+          p_title: `自動排課略過衝堂：${studentName}`,
+          p_body: skipped.join('；'),
+          p_meta: {
+            student_id: studentId, student_name: studentName, mode, created: res.created, cleared: res.cleared,
+            shortfall: res.shortfall, booking_ids: res.booking_ids,
+            skipped_conflicts: res.skipped_conflicts as unknown as Json,
+          },
+        });
+      } catch {
+        /* 稽核回報失敗不影響排課結果 */
+      }
+    }
     return {
       success: res.created > 0,
       message: res.created > 0
@@ -615,6 +640,37 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
       fail(e, '自動排課失敗');
       resyncQuietly();
       return null;
+    }
+  };
+
+  /** 更換負責老師：一次確認；預排課堂自動轉給新老師（伺服器同一交易完成並寫入通知） */
+  const handleChangeTeacher = async (studentId: string, toTeacher: string) => {
+    const stu = students.find(s => s.id === studentId);
+    if (!stu) return;
+    const fromName = teachers[stu.teacherId]?.name ?? '—';
+    const toName = teachers[toTeacher]?.name ?? '—';
+    const nowMs = Date.now();
+    const upcoming = bookings
+      .filter(b => b.studentId === studentId && (b.status === 'confirmed' || b.status === 'special_pending')
+        && !b.signed && new Date(`${b.date}T${String(b.startHour).padStart(2, '0')}:${String(b.startMin).padStart(2, '0')}:00`).getTime() > nowMs)
+      .sort(compareByStart);
+    const list = upcoming.length === 0 ? '目前沒有尚未開課的預排課堂。'
+      : `尚未開課的預排共 ${upcoming.length} 堂，將一併轉給「${toName}」：\n` +
+        upcoming.slice(0, 20).map(b => `・${b.date.replace(/-/g, '/')} ${String(b.startHour).padStart(2, '0')}:${String(b.startMin).padStart(2, '0')}`).join('\n') +
+        (upcoming.length > 20 ? `\n…等共 ${upcoming.length} 堂` : '') +
+        '\n（新老師同時段已有課的堂次會保留原老師）';
+    const ok = await systemConfirm(
+      `確定將學員「${stu.name}」的負責老師由「${fromName}」改為「${toName}」嗎？\n\n${list}\n\n已上過的課堂保留原授課老師；更換後原老師將無法管理此學員，並會寫入通知與稽核紀錄。`,
+      '更換負責老師'
+    );
+    if (!ok) return;
+    try {
+      const res = await callRpc(supabase, 'rpc_change_student_teacher', { p_student_id: studentId, p_to_teacher: toTeacher });
+      await refreshAllData();
+      showToast(`已更換負責老師為「${toName}」，轉移 ${res.moved} 堂預排${res.skipped > 0 ? `，${res.skipped} 堂因新老師同時段已有課而保留原老師` : ''}`);
+    } catch (e) {
+      fail(e, '更換負責老師失敗');
+      resyncQuietly();
     }
   };
 
@@ -1031,6 +1087,31 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
                     <ArrowLeft className="w-4 h-4" />
                   </button>
                   <span className="text-sm font-black text-slate-800">{currentViewingStudent.name}</span>
+                  {userRole === 'admin' && currentViewingStudent.teacherId !== currentUserId && (() => {
+                    const vt = teachers[currentViewingStudent.teacherId];
+                    if (!vt) return null;
+                    // 管理員可點老師名稱更換負責老師（僅限開放給管理員的學員；歷史課堂保留原授課老師）
+                    return (
+                      <label
+                        title="點擊更換負責老師（歷史上課紀錄會保留原授課老師）"
+                        className={`relative inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer ring-1 ring-transparent hover:ring-slate-300 ${vt.bgLight || 'bg-slate-100'} ${vt.text || 'text-slate-600'}`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${vt.color || 'bg-slate-400'}`} />
+                        {(vt.name || '').replace(/ 老師|老師/g, '').trim()} ▾
+                        <select
+                          value={currentViewingStudent.teacherId}
+                          onChange={async e => {
+                            const to = e.target.value;
+                            if (!to || to === currentViewingStudent.teacherId) return;
+                            await handleChangeTeacher(currentViewingStudent.id, to);
+                          }}
+                          className="absolute inset-0 opacity-0 cursor-pointer"
+                        >
+                          {activeTeachersList.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                        </select>
+                      </label>
+                    );
+                  })()}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className={`text-[11px] font-mono font-black px-2 py-0.5 rounded-lg border ${currentViewingStudent.credits <= 5 ? 'text-rose-600 bg-rose-50 border-rose-200' : 'text-slate-700 bg-slate-50 border-slate-200'}`}>
@@ -1042,6 +1123,15 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
                   >
                     <Plus className="w-3.5 h-3.5" /> 續課
                   </button>
+                  <PrivacyLockToggle
+                    compact
+                    withLabel
+                    shortLabel
+                    isShared={currentViewingStudent.isSharedWithAdmin !== false}
+                    name={currentViewingStudent.name}
+                    readOnly={currentViewingStudent.teacherId !== currentUserId}
+                    onToggle={() => handleUpdateStudent({ id: currentViewingStudent.id, isSharedWithAdmin: currentViewingStudent.isSharedWithAdmin === false })}
+                  />
                 </div>
               </div>
             ) : (
@@ -1078,9 +1168,6 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
           {activeTab === 5 && (
             <div className="flex items-center justify-between w-full">
               <span className="text-sm font-black text-slate-800">規範與日誌審核</span>
-              {userRole !== 'admin' && (
-                <span className="text-[10px] text-slate-400 font-mono">即時稽核中</span>
-              )}
             </div>
           )}
         </header> 
@@ -1230,6 +1317,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
                 onMarkRead={handleMarkRead} 
                 studioRules={studioRules} 
                 onSaveRules={handleSaveRules} 
+                onFetchFullAudit={() => fetchAllNotificationsForExport(supabase)}
                 showToast={showToast}
               />
             )}

@@ -201,22 +201,23 @@ const mapRule = (r: StudentRuleRow): StudentRule => ({
 
 export function priorityGridFromSlots(slots: PrioritySlotRow[]): PriorityGrid {
   const grid: PriorityGrid = {};
-  for (const s of slots) {
+  const sorted = [...slots].sort((x, y) => x.created_at.localeCompare(y.created_at));
+  for (const s of sorted) {
     const key = `${DAY_LABELS[s.weekday]}-${s.hour}`;
-    grid[key] = s.room === 'any' ? { all: s.teacher_id } : { [s.room]: s.teacher_id };
+    const cur = grid[key] ?? [];
+    if (!cur.includes(s.teacher_id)) grid[key] = [...cur, s.teacher_id];
   }
   return grid;
 }
 
+/** 優先時段網格 → RPC 格式（不分教室；每格最多 2 位不同老師） */
 export function priorityGridToSlots(grid: PriorityGrid) {
-  const out: { weekday: number; hour: number; room: 'large' | 'small' | 'any'; teacher_id: string }[] = [];
-  for (const [key, v] of Object.entries(grid)) {
+  const out: { weekday: number; hour: number; teacher_id: string }[] = [];
+  for (const [key, ids] of Object.entries(grid)) {
     const [day, hour] = key.split('-');
     const weekday = DAY_LABELS.indexOf(day as (typeof DAY_LABELS)[number]);
     if (weekday < 0 || Number.isNaN(Number(hour))) continue;
-    if (v.all) out.push({ weekday, hour: Number(hour), room: 'any', teacher_id: v.all });
-    else if (v.large) out.push({ weekday, hour: Number(hour), room: 'large', teacher_id: v.large });
-    else if (v.small) out.push({ weekday, hour: Number(hour), room: 'small', teacher_id: v.small });
+    for (const id of [...new Set(ids)].slice(0, 2)) out.push({ weekday, hour: Number(hour), teacher_id: id });
   }
   return out;
 }
@@ -345,7 +346,7 @@ export async function loadAllData(
     fetchAll<BookingRow>((a, b) => supabase.from('bookings').select('*').eq('is_deleted', false).order('starts_at').range(a, b)),
     fetchAll<ReviewRequestRow>((a, b) => supabase.from('review_requests').select('*').order('created_at', { ascending: false }).range(a, b)),
     fetchAll<ReviewBookingRow>((a, b) => supabase.from('review_bookings').select('*').range(a, b)),
-    fetchAll<NotificationRow>((a, b) => supabase.from('notifications').select('*').order('created_at', { ascending: false }).range(a, Math.min(b, 1999))),
+    fetchAll<NotificationRow>((a, b) => supabase.from('notifications').select('*').or('metadata->>audit.is.null,metadata->>audit.neq.true').order('created_at', { ascending: false }).range(a, Math.min(b, 1999))),
     fetchAll<{ notification_id: string }>((a, b) => supabase.from('notification_reads').select('notification_id').eq('teacher_id', me.dbId).range(a, b)),
     fetchAll<SettlementRow>((a, b) => supabase.from('settlements').select('*').range(a, b)),
     fetchAll<{ key: string; value: unknown }>((a, b) => supabase.from('studio_settings').select('key, value').range(a, b)),
@@ -426,6 +427,7 @@ export async function loadAllData(
       rules,
       autoRescheduleOnCancel: s.auto_reschedule_on_cancel,
       status: s.status,
+      isSharedWithAdmin: s.is_shared_with_admin !== false,
       purchases: purchasesByStudent.get(s.id) ?? [],
     };
   });
@@ -511,4 +513,16 @@ export async function loadAllData(
   const studioRules = ((rulesSetting?.value as { text?: string } | undefined)?.text) ?? DEFAULT_RULES_TEXT;
 
   return { teachers, priorityGrid: priorityGridFromSlots(slotRows), students, bookings, reviews, logs, studioRules };
+}
+
+/** 管理員匯出用：分頁讀取「全部」通知（含稽核還原紀錄，不受畫面上 2000 筆上限限制） */
+export async function fetchAllNotificationsForExport(
+  supabase: TypedSupabaseClient,
+): Promise<{ rows: NotificationRow[]; teacherNames: Record<string, string> }> {
+  const [rows, teacherRows] = await Promise.all([
+    fetchAll<NotificationRow>((a, b) =>
+      supabase.from('notifications').select('*').order('created_at', { ascending: true }).order('id').range(a, b)),
+    fetchAll<TeacherRow>((a, b) => supabase.from('teachers').select('*').range(a, b)),
+  ]);
+  return { rows, teacherNames: Object.fromEntries(teacherRows.map(t => [t.id, t.name])) };
 }

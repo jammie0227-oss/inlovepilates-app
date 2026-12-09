@@ -19,6 +19,8 @@ export interface BookingRecordCardProps {
   now: Date;
   /** 日期時間後方顯示學生姓名（個人課表）；學員詳情頁不需要。課程類別一律顯示 */
   showStudentName?: boolean;
+  /** 原授課老師名稱（學員已換老師時，歷史課堂標註「原：○○」） */
+  formerTeacherName?: string;
   onUpdateNote: (bookingId: string, note: string) => void;
   onClick?: () => void;
   /** 以下操作鈕僅出現在尚未簽到、未取消的課堂；未傳入者不顯示 */
@@ -39,6 +41,7 @@ export default function BookingRecordCard({
   booking: b,
   now,
   showStudentName = false,
+  formerTeacherName,
   onUpdateNote,
   onClick,
   onSystemSign,
@@ -74,6 +77,7 @@ export default function BookingRecordCard({
             <span className="font-black text-slate-900 text-sm">{b.studentName}</span>
           )}
           <span className="text-slate-400 font-bold text-[11px]">({b.lessonType})</span>
+          {formerTeacherName && <span className={`${tagCls} bg-violet-50 text-violet-700 border-violet-200`}>原：{formerTeacherName}</span>}
           {b.rescheduledInfo && <span className={`${tagCls} bg-sky-100 text-sky-800 border-sky-300`}>改期</span>}
           {!isHistory && isPending && <span className={`${tagCls} bg-amber-100 text-amber-800 border-amber-300`}>{REVIEW_TAG}</span>}
         </div>

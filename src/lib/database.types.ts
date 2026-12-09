@@ -72,6 +72,7 @@ export interface StudentRow extends AuditColumns {
   credits: number;
   notes: string | null;
   status: ActiveStatus;
+  is_shared_with_admin: boolean;
   version: number;
 }
 
@@ -125,6 +126,7 @@ export interface CreditLedgerRow extends AuditColumns {
   delta: number;
   reason: LedgerReason;
   actor_id: string | null;
+  note: string | null;
   voided_at: string | null;
 }
 
@@ -482,6 +484,10 @@ export type Database = {
         Args: { p_student_id: string; p_teacher_id: string; p_rules: StudentRuleInput[] };
         Returns: RuleConflict[];
       };
+      rpc_change_student_teacher: {
+        Args: { p_student_id: string; p_to_teacher: string };
+        Returns: { moved: number; skipped: number };
+      };
       rpc_clear_student_upcoming: {
         Args: { p_student_id: string };
         Returns: RpcClearUpcomingResult;
@@ -527,6 +533,14 @@ export type Database = {
       rpc_save_studio_rules: {
         Args: { p_rules: string };
         Returns: { changed: boolean };
+      };
+      rpc_adjust_credits: {
+        Args: { p_student_id: string; p_delta: number; p_note: string };
+        Returns: { credits_before: number; credits_after: number };
+      };
+      rpc_log_audit: {
+        Args: { p_event: 'auto_schedule.skipped'; p_title: string; p_body: string; p_meta?: Json };
+        Returns: string;
       };
       rpc_update_priority_slots: {
         Args: { p_slots: PrioritySlotInput[] };
