@@ -487,17 +487,21 @@ export async function loadAllData(
     const st = settlementId ? settlementById.get(settlementId) : undefined;
     const read = readSet.has(n.id);
     const actorName = teacherName(n.actor_id);
+    // 更換負責老師：一律視為重要（紅色），標題旁同時顯示「原老師 ➔ 新老師」
+    const isTeacherChange = meta.student_id !== undefined && meta.moved !== undefined && meta.skipped !== undefined;
+    const changeMatch = isTeacherChange ? /負責老師：(.+?) ➔ (.+?)(?:\n|$)/.exec(n.body ?? '') : null;
+    const severity = isTeacherChange ? 'red' : n.severity;
     const item: AuditLogItem = {
       id: n.id,
       time: stampOf(n.created_at),
       actor: actorName || teacherName(n.recipient_id) || '系統',
-      teacherName: teacherName(n.recipient_id) || actorName,
+      teacherName: changeMatch ? `${changeMatch[1]} ➔ ${changeMatch[2]}` : (teacherName(n.recipient_id) || actorName),
       studentName,
       action: n.body ?? n.title,
       detail: n.body ?? undefined,
       typeStr: n.category,
-      category: n.severity === 'gray' ? 'normal' : n.severity,
-      severity: n.severity,
+      category: severity === 'gray' ? 'normal' : severity,
+      severity,
       read,
       readBy: read ? [me.dbId] : [],
       broadcast: n.recipient_id === null || undefined,
