@@ -9,6 +9,22 @@ import { downloadCsv, toCsv, type CsvCell } from './csv';
 const tpe = (iso: string): string =>
   new Date(iso).toLocaleString('sv-SE', { timeZone: 'Asia/Taipei', hour12: false }).replace(/-/g, '/');
 
+/** 依事件類型歸類（audit_log.category 只有「稽核紀錄 / 購課」兩種，分類意義不大，匯出時改以事件類型對照） */
+export const auditCategoryOf = (eventType: string): string => {
+  const e = eventType;
+  if (e === 'credit_purchase' || e === 'credit_adjustment' || e === 'credit.void') return '購課・堂數';
+  if (e === 'booking.sign' || e.startsWith('credit.') || e.startsWith('settlement.')) return '簽到・扣堂';
+  if (e.startsWith('review.') || e.startsWith('booking.review_')) return '審核';
+  if (e.startsWith('booking.')) return '預約・排課';
+  if (e === 'auto_schedule.skipped') return '預約・排課';
+  if (e.startsWith('rule.')) return '固定排課規則';
+  if (e.startsWith('student.')) return '學員資料';
+  if (e.startsWith('priority_slot')) return '優先時段';
+  if (e.startsWith('teacher.')) return '老師帳號';
+  if (e.startsWith('settings.')) return '工作室設定';
+  return '其他';
+};
+
 const num = (v: unknown): number | '' => (typeof v === 'number' ? v : '');
 
 export interface AuditExportRecord {
@@ -36,7 +52,7 @@ export function buildAuditRecords(rows: AuditLogRow[], names: Record<string, str
       actor_id: n.actor_id,
       actor: (n.actor_id && names[n.actor_id]) || '系統',
       event_type: n.event_type,
-      category: n.category,
+      category: auditCategoryOf(n.event_type),
       title: n.title,
       body: n.body,
       booking_id: n.booking_id,
