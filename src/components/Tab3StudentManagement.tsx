@@ -2,7 +2,7 @@
 import { genId } from '../utils/id';
 import React, { useState, useMemo, useEffect } from 'react';
 import { DEFAULT_PRICING } from '../lib/supabaseData';
-import { Plus, X, Sparkles, UserPlus, Copy, Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { Plus, X, Sparkles, UserPlus, Copy, Check, ChevronDown, ChevronUp, Users, Archive } from 'lucide-react';
 import { 
   formatDateWithDay, 
   formatTimeStr, 
@@ -47,11 +47,13 @@ export default function Tab3StudentManagement({
 }: any) {
   const now = useNow();
   const [archivedOpen, setArchivedOpen] = useState(false);
+  const [othersOpen, setOthersOpen] = useState(false); // 管理員：其他老師的學生預設收合
   // 兩個清單各自獨立排序；預設：下一堂上課時間由近到遠，沒有未來預約的排最後
   type SortKey = 'next' | 'name' | 'teacher' | 'credits';
   type SortState = { key: SortKey; desc: boolean };
   const [ownSort, setOwnSort] = useState<SortState>({ key: 'next', desc: false });
   const [otherSort, setOtherSort] = useState<SortState>({ key: 'next', desc: false });
+  const [archivedSort, setArchivedSort] = useState<SortState>({ key: 'name', desc: false });
 
   // 新增學員彈窗狀態
   const [createMode, setCreateMode] = useState<'trial' | 'regular'>('trial');
@@ -116,12 +118,12 @@ export default function Tab3StudentManagement({
 
   const teacherLabel = (id: string) => (teachers?.[id]?.name || '').replace(/ 老師|老師/g, '').trim();
 
-  /** 去重、排除封存，附上堂數統計（下堂課 / 逾期），再依排序狀態排序 */
-  const buildRows = (list: any[], sort: SortState) => {
+  /** 去重、依 archived 篩選（預設排除封存），附上堂數統計（下堂課 / 逾期），再依排序狀態排序 */
+  const buildRows = (list: any[], sort: SortState, archived = false) => {
     const seenIds = new Set<string>();
     const rows = list
       .filter((s: any) => {
-        if (isArchivedStudent(s) || seenIds.has(s.id)) return false;
+        if (isArchivedStudent(s) !== archived || seenIds.has(s.id)) return false;
         seenIds.add(s.id);
         return true;
       })
@@ -165,7 +167,19 @@ export default function Tab3StudentManagement({
     [otherStudents, bookings, now, otherSort, teachers],
   );
 
-  const archivedStudents = useMemo(() => myStudents.filter(isArchivedStudent), [myStudents]);
+  // 封存名單：自己的封存學員；管理員另含「已開放」的其他老師封存學員（上鎖者不顯示）
+  const archivedStudents = useMemo(
+    () => [
+      ...myStudents,
+      ...(userRole === 'admin' ? otherStudents : []),
+    ].filter(isArchivedStudent),
+    [myStudents, otherStudents, userRole],
+  );
+  const sortedArchived = useMemo(
+    () => buildRows(archivedStudents, archivedSort, true),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [archivedStudents, bookings, now, archivedSort, teachers],
+  );
 
   // 體驗課時段：衝堂 / 教室調度 / 優先時段即時顯示於彈窗內
   const trialCheck = isCreateModalOpen && createMode === 'trial'
@@ -275,7 +289,7 @@ export default function Tab3StudentManagement({
     rows: any[],
     sort: SortState,
     setSort: React.Dispatch<React.SetStateAction<SortState>>,
-    opts: { showTeacher: boolean; showLock: boolean; empty: string; grow: boolean },
+    opts: { showTeacher: boolean; showLock: boolean; empty: string; grow: boolean; archived?: boolean },
   ) => {
     const arrow = (k: SortKey) => (sort.key === k ? (sort.desc ? '▼' : '▲') : '');
     const colCount = 4 + Number(opts.showTeacher) + Number(opts.showLock);
@@ -303,7 +317,7 @@ export default function Tab3StudentManagement({
               const next = s.stats.nextLesson;
               const t = teachers?.[s.teacherId];
               return (
-                <tr key={s.id} onClick={() => onSelectStudent(s.id)} className="hover:bg-rose-50/50 transition cursor-pointer">
+                <tr key={s.id} onClick={() => onSelectStudent(s.id)} className={`hover:bg-rose-50/50 transition cursor-pointer ${opts.archived ? 'opacity-70' : ''}`}>
                   <td className="py-3.5 px-3 font-sans font-bold text-slate-800">
                     <div className="flex flex-col gap-0.5 items-start">
                       <div className="flex items-center gap-1.5">
@@ -343,7 +357,7 @@ export default function Tab3StudentManagement({
                   )}
                   {/* 整格攔截點擊，避免誤觸開關周圍時進入詳情頁 */}
                   <td className="py-3.5 pl-1 pr-3 w-px text-center cursor-default" onClick={e => e.stopPropagation()}>
-                    <ArchiveToggle archived={false} name={s.name} onToggle={() => handleToggleArchive(s)} />
+                    <ArchiveToggle archived={!!opts.archived} name={s.name} onToggle={() => handleToggleArchive(s)} />
                   </td>
                 </tr>
               );
@@ -363,42 +377,38 @@ export default function Tab3StudentManagement({
 
       {userRole === 'admin' && (
         <>
-          <h3 className="text-xs font-black text-slate-700 px-1 pt-1">
-            其他老師的學生（已開放）<span className="text-slate-400 font-bold">（{sortedOthers.length} 位・🔒 上鎖者不顯示）</span>
-          </h3>
-          {renderTable(sortedOthers, otherSort, setOtherSort, { showTeacher: true, showLock: false, empty: '目前沒有其他老師開放的學員', grow: false })}
+          <button
+            type="button"
+            onClick={() => setOthersOpen(!othersOpen)}
+            aria-expanded={othersOpen}
+            className="w-full flex justify-between items-center px-1 pt-1 text-xs font-black text-slate-700 hover:text-slate-900 transition"
+          >
+            <span className="flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-slate-500" />
+              其他學生<span className="text-slate-400 font-bold">（{sortedOthers.length} 位）</span>
+            </span>
+            {othersOpen ? <ChevronUp className="w-3.5 h-3.5 text-slate-400" /> : <ChevronDown className="w-3.5 h-3.5 text-slate-400" />}
+          </button>
+          {othersOpen && renderTable(sortedOthers, otherSort, setOtherSort, { showTeacher: true, showLock: false, empty: '目前沒有其他老師開放的學員', grow: false })}
         </>
       )}
 
-      {/* 已封存學員名單 */}
-      <div className="shrink-0 bg-white rounded-2xl border border-slate-200 shadow-2xs px-3 py-2">
-        <button
-          type="button"
-          onClick={() => setArchivedOpen(!archivedOpen)}
-          aria-expanded={archivedOpen}
-          className="w-full flex justify-between items-center text-[11px] font-bold text-slate-400 py-1 hover:text-slate-600 transition"
-        >
-          <span>📥 已封存學員（{archivedStudents.length} 位）</span>
-          {archivedOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-        </button>
-        {archivedOpen && (
-          <div className="space-y-2 text-xs pt-2 pb-1 max-h-[35vh] overflow-y-auto">
-            {archivedStudents.length === 0 && <p className="text-center py-2 text-slate-300 font-bold">目前沒有已封存學員</p>}
-            {archivedStudents.map((s: any) => (
-              <div key={s.id} className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex justify-between items-center gap-2 shadow-2xs">
-                <button type="button" onClick={() => onSelectStudent(s.id)} className="font-bold text-slate-500 hover:underline text-left">
-                  {s.name}
-                  <span className="ml-2 text-[10px] text-slate-400 font-mono">剩餘 {s.credits} 堂</span>
-                </button>
-                <div className="shrink-0 flex items-center gap-2">
-                  <span className="text-[10px] text-slate-400 font-bold">已封存</span>
-                  <ArchiveToggle archived name={s.name} onToggle={() => handleToggleArchive(s)} />
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {/* 已封存學員名單：預設收合，展開後與上方相同的表格（可排序、整列可點開內頁） */}
+      <button
+        type="button"
+        onClick={() => setArchivedOpen(!archivedOpen)}
+        aria-expanded={archivedOpen}
+        className="w-full flex justify-between items-center px-1 pt-1 text-xs font-black text-slate-700 hover:text-slate-900 transition"
+      >
+        <span className="flex items-center gap-1.5">
+          <Archive className="w-3.5 h-3.5 text-slate-500" />
+          已封存學員<span className="text-slate-400 font-bold">（{archivedStudents.length} 位）</span>
+        </span>
+        {archivedOpen ? <ChevronUp className="w-3.5 h-3.5 text-slate-400" /> : <ChevronDown className="w-3.5 h-3.5 text-slate-400" />}
+      </button>
+      {archivedOpen && renderTable(sortedArchived, archivedSort, setArchivedSort, {
+        showTeacher: userRole === 'admin', showLock: false, empty: '目前沒有已封存學員', grow: false, archived: true,
+      })}
 
       {/* 新增學員彈窗 (體驗課衝堂檢測 / 正式學員各時段獨立類別) */}
       {isCreateModalOpen && (
