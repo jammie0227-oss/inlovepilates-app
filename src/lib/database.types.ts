@@ -180,6 +180,20 @@ export interface NotificationRow extends AuditColumns {
   revoked_at: string | null;
 }
 
+/** 稽核紀錄（0017）：僅管理員可讀，寫入只由 security definer 函式；不加外鍵，來源資料刪除後仍保留 */
+export interface AuditLogRow {
+  id: string;
+  created_at: string;
+  event_type: string;
+  category: string;
+  title: string;
+  body: string | null;
+  actor_id: string | null;
+  booking_id: string | null;
+  student_id: string | null;
+  metadata: Json;
+}
+
 export interface NotificationReadRow {
   notification_id: string;
   teacher_id: string;
@@ -413,6 +427,7 @@ export type Database = {
       review_bookings: Table<ReviewBookingRow, 'review_request_id' | 'booking_id'>;
       settlements: Table<SettlementRow, 'booking_id' | 'action' | 'snapshot'>;
       notifications: Table<NotificationRow, 'category' | 'title'>;
+      audit_log: Table<AuditLogRow, 'event_type' | 'title'>;
       notification_reads: Table<NotificationReadRow, 'notification_id' | 'teacher_id'>;
       studio_settings: Table<StudioSettingRow, 'key'>;
     };

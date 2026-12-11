@@ -81,15 +81,33 @@ export default function Tab5RulesAndAudit({
   // 需要已讀確認的通知：黃色 / 紅色（灰階一般紀錄不計未讀、不顯示已讀切換）
   const isRoomSwapNotice = (l: any) => getLogSeverity(l) !== 'gray';
 
+  // 月份檢視：預設「當月 + 更早月份的未讀」；可切換到更早月份（含當月最多 6 個月，更早的會被系統自動清除）
+  const currentMonthKey = formatTimestamp().slice(0, 7); // YYYY/MM
+  const monthOptions = useMemo(() => {
+    const [y, m] = currentMonthKey.split('/').map(Number);
+    return Array.from({ length: 6 }, (_, i) => {
+      const d = new Date(y, m - 1 - i, 1);
+      return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+    });
+  }, [currentMonthKey]);
+  const [selectedMonth, setSelectedMonth] = useState<string>('default');
+  const monthLogs = useMemo(() => {
+    if (selectedMonth === 'default') {
+      return displayLogs.filter((l: any) =>
+        (l.time || '').startsWith(currentMonthKey) || (isRoomSwapNotice(l) && !isLogReadBy(l, currentUserId)));
+    }
+    return displayLogs.filter((l: any) => (l.time || '').startsWith(selectedMonth));
+  }, [displayLogs, selectedMonth, currentMonthKey, currentUserId]);
+
   const severityCounts = useMemo(() => {
-    const c = { all: displayLogs.length, red: 0, yellow: 0, gray: 0 };
-    displayLogs.forEach((l: any) => { c[getLogSeverity(l)]++; });
+    const c = { all: monthLogs.length, red: 0, yellow: 0, gray: 0 };
+    monthLogs.forEach((l: any) => { c[getLogSeverity(l)]++; });
     return c;
-  }, [displayLogs]);
+  }, [monthLogs]);
 
   const filteredLogs = useMemo(
-    () => severityFilter === 'all' ? displayLogs : displayLogs.filter((l: any) => getLogSeverity(l) === severityFilter),
-    [displayLogs, severityFilter]
+    () => severityFilter === 'all' ? monthLogs : monthLogs.filter((l: any) => getLogSeverity(l) === severityFilter),
+    [monthLogs, severityFilter]
   );
 
   // 僅黃、紅通知計未讀（依目前檢視者各自計算）
@@ -147,15 +165,15 @@ export default function Tab5RulesAndAudit({
     showToast(`已匯出 ${type === 'month' ? '當月' : '全部'} 系統復盤報表 (CSV)`);
   };
 
-  /** 完整稽核匯出：讀取資料庫全部通知（含稽核還原紀錄），CSV / JSON */
-  const exportFullAudit = async (format: 'csv' | 'json') => {
+  /** 操作日誌（audit_log）匯出：讀取 audit_log（全部 / 當月），CSV / JSON */
+  const exportFullAudit = async (format: 'csv' | 'json', scope: 'all' | 'month') => {
     setExportMenuOpen(false);
     try {
-      showToast('正在讀取完整稽核日誌…');
-      const { rows, teacherNames } = await onFetchFullAudit();
-      if (rows.length === 0) return showToast('目前沒有任何紀錄可匯出');
-      const n = exportAuditLogs(rows, teacherNames, format);
-      showToast(`已匯出完整稽核日誌 ${n} 筆 (${format.toUpperCase()})`);
+      showToast('正在讀取操作日誌…');
+      const { rows, teacherNames } = await onFetchFullAudit(scope);
+      if (rows.length === 0) return showToast(scope === 'month' ? '當月沒有操作日誌可匯出' : '目前沒有任何操作日誌可匯出');
+      const n = exportAuditLogs(rows, teacherNames, format, scope);
+      showToast(`已匯出${scope === 'month' ? '當月' : '全部'}操作日誌 ${n} 筆 (${format.toUpperCase()})`);
     } catch (e) {
       showToast(`匯出失敗：${e instanceof Error ? e.message : '請稍後再試'}`);
     }
@@ -312,30 +330,42 @@ export default function Tab5RulesAndAudit({
                   <Download className="w-4 h-4 text-emerald-600" />
                 </button>
                 {exportMenuOpen && (
-                  <div className="absolute right-0 mt-1 w-40 bg-white border border-slate-200 rounded-2xl shadow-xl z-30 overflow-hidden divide-y divide-slate-100 animate-in zoom-in-95">
+                  <div className="absolute right-0 mt-1 w-48 bg-white border border-slate-200 rounded-2xl shadow-xl z-30 overflow-hidden divide-y divide-slate-100 animate-in zoom-in-95">
                     <button 
                       onClick={() => exportCSV('month')} 
                       className="w-full text-left px-3 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 transition"
                     >
-                      當月紀錄
+                      通知 CSV（當月）
                     </button>
                     <button 
                       onClick={() => exportCSV('all')} 
                       className="w-full text-left px-3 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 transition"
                     >
-                      全部紀錄
+                      通知 CSV（全部）
                     </button>
                     <button
-                      onClick={() => exportFullAudit('csv')}
+                      onClick={() => exportFullAudit('csv', 'all')}
                       className="w-full text-left px-3 py-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 transition"
                     >
-                      完整稽核 CSV
+                      操作日誌 CSV（全部）
                     </button>
                     <button
-                      onClick={() => exportFullAudit('json')}
+                      onClick={() => exportFullAudit('csv', 'month')}
                       className="w-full text-left px-3 py-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 transition"
                     >
-                      完整稽核 JSON
+                      操作日誌 CSV（當月）
+                    </button>
+                    <button
+                      onClick={() => exportFullAudit('json', 'all')}
+                      className="w-full text-left px-3 py-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 transition"
+                    >
+                      操作日誌 JSON（全部）
+                    </button>
+                    <button
+                      onClick={() => exportFullAudit('json', 'month')}
+                      className="w-full text-left px-3 py-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 transition"
+                    >
+                      操作日誌 JSON（當月）
                     </button>
                   </div>
                 )}
@@ -385,8 +415,24 @@ export default function Tab5RulesAndAudit({
               ))}
             </div>
 
+            <div className="flex items-center gap-2 text-[11px] font-bold text-slate-500">
+              <label htmlFor="notice-month">月份</label>
+              <select
+                id="notice-month"
+                value={selectedMonth}
+                onChange={e => { setSelectedMonth(e.target.value); setExpandLogs(false); }}
+                className="border border-slate-200 rounded-lg px-2 py-1 bg-white text-slate-700"
+              >
+                <option value="default">當月＋未讀</option>
+                {monthOptions.map(m => <option key={m} value={m}>{m}</option>)}
+              </select>
+              <span className="text-slate-300 font-normal">通知保留 6 個月</span>
+            </div>
+
             {filteredLogs.length === 0 && (
-              <p className="text-center text-slate-300 py-4 font-bold font-sans">無相關通知紀錄</p>
+              <p className="text-center text-slate-300 py-4 font-bold font-sans">
+                {selectedMonth === 'default' ? '無相關通知紀錄' : `${selectedMonth} 無通知紀錄`}
+              </p>
             )}
             
             {filteredLogs.slice(0, expandLogs ? filteredLogs.length : 5).map((l: any) => {

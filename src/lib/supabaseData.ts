@@ -19,6 +19,7 @@ import type {
   CalendarBookingMaskedRow,
   Database,
   NotificationRow,
+  AuditLogRow,
   PurchaseRow,
   ReviewBookingRow,
   ReviewRequestRow,
@@ -475,9 +476,12 @@ export async function loadAllData(
   // ---- notifications → 日誌 ----
   const settlementById = new Map(settlementRows.map(s => [s.id, s]));
   const readSet = new Set(readRows.map(r => r.notification_id));
+  // 管理員透過 RLS 看得到全部通知；寄給其他老師的「優先時段提醒」不顯示（自己的與廣播仍保留）
+  const visibleNotificationRows = notificationRows.filter(n =>
+    n.category !== '優先時段提醒' || n.recipient_id === null || n.recipient_id === me.dbId);
   // 更換負責老師會替「原老師 / 新老師」各寫一筆相同通知；能同時看到兩筆的人（管理員）只留一筆，優先留給自己的
   const seenPair = new Map<string, NotificationRow>();
-  const dedupedRows = notificationRows.filter(n => {
+  const dedupedRows = visibleNotificationRows.filter(n => {
     const m = (n.metadata ?? {}) as Record<string, unknown>;
     if (m.student_id === undefined || m.moved === undefined || m.skipped === undefined) return true;
     const key = `${n.created_at}|${n.actor_id}|${n.title}|${n.body}`;
@@ -545,13 +549,24 @@ export async function loadAllData(
   return { teachers, priorityGrid: priorityGridFromSlots(slotRows), students, bookings, reviews, logs, studioRules, pricing };
 }
 
-/** 管理員匯出用：分頁讀取「全部」通知（含稽核還原紀錄，不受畫面上 2000 筆上限限制） */
-export async function fetchAllNotificationsForExport(
+/** 台北時間當月 1 日 00:00 的 ISO 時間（供「當月」稽核匯出） */
+const taipeiMonthStartIso = (): string => {
+  const ym = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Taipei' }).slice(0, 7); // YYYY-MM
+  return new Date(`${ym}-01T00:00:00+08:00`).toISOString();
+};
+
+/** 管理員匯出用：分頁讀取 audit_log（scope：全部 / 當月），不受畫面上 2000 筆上限限制 */
+export async function fetchAuditLogForExport(
   supabase: TypedSupabaseClient,
-): Promise<{ rows: NotificationRow[]; teacherNames: Record<string, string> }> {
+  scope: 'all' | 'month' = 'all',
+): Promise<{ rows: AuditLogRow[]; teacherNames: Record<string, string> }> {
+  const since = scope === 'month' ? taipeiMonthStartIso() : null;
   const [rows, teacherRows] = await Promise.all([
-    fetchAll<NotificationRow>((a, b) =>
-      supabase.from('notifications').select('*').order('created_at', { ascending: true }).order('id').range(a, b)),
+    fetchAll<AuditLogRow>((a, b) => {
+      let q = supabase.from('audit_log').select('*');
+      if (since) q = q.gte('created_at', since);
+      return q.order('created_at', { ascending: true }).order('id').range(a, b);
+    }),
     fetchAll<TeacherRow>((a, b) => supabase.from('teachers').select('*').range(a, b)),
   ]);
   return { rows, teacherNames: Object.fromEntries(teacherRows.map(t => [t.id, t.name])) };

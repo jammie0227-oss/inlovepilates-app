@@ -8,7 +8,7 @@ import {
   callRpc,
   errorMessage,
   loadAllData,
-  fetchAllNotificationsForExport,
+  fetchAuditLogForExport,
   RpcError,
   priorityGridToSlots,
   ruleToInput,
@@ -1353,7 +1353,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
                 onSaveRules={handleSaveRules} 
                 pricing={pricing}
                 onSavePricing={handleSavePricing}
-                onFetchFullAudit={() => fetchAllNotificationsForExport(supabase)}
+                onFetchFullAudit={(scope: 'all' | 'month') => fetchAuditLogForExport(supabase, scope)}
                 showToast={showToast}
               />
             )}
