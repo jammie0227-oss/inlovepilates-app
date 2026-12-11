@@ -184,6 +184,8 @@ export interface AuditLogItem {
   action: string;
   detail?: string;
   summary?: string;
+  /** 管理員代老師異動：除原本標籤外再顯示「管理員異動」 */
+  adminEdit?: boolean;
   typeStr: '簽到' | '預約' | '調度' | '改室' | '改期' | '取消' | '購課' | string;
   /** 舊欄位（相容保留）：normal 等同 gray；新資料請以 severity 為準 */
   category: 'red' | 'yellow' | 'normal';

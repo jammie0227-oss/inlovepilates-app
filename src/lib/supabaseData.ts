@@ -306,6 +306,7 @@ export interface AppData {
   reviews: ReviewItem[];
   logs: AuditLogItem[];
   studioRules: string;
+  pricing: Pricing;
 }
 
 const PAGE = 1000;
@@ -323,6 +324,12 @@ async function fetchAll<T>(
 }
 
 const DEFAULT_RULES_TEXT = '';
+export type PriceSet = { trial: number; p10: number; p20: number };
+export type Pricing = { '1v1': PriceSet; '1v2': PriceSet };
+export const DEFAULT_PRICING: Pricing = {
+  '1v1': { trial: 1500, p10: 1800, p20: 1700 },
+  '1v2': { trial: 2500, p10: 2800, p20: 2700 },
+};
 
 /**
  * 依目前登入的老師，從 Supabase 讀取全站資料（RLS 已限制可見範圍）：
@@ -500,6 +507,7 @@ export async function loadAllData(
       action: n.body ?? n.title,
       detail: n.body ?? undefined,
       typeStr: n.category,
+      adminEdit: meta.event_type === 'admin_edit_notice' || meta.admin_edit === true || undefined,
       category: severity === 'gray' ? 'normal' : severity,
       severity,
       read,
@@ -526,7 +534,15 @@ export async function loadAllData(
   const rulesSetting = settingRows.find(s => s.key === 'studio_rules');
   const studioRules = ((rulesSetting?.value as { text?: string } | undefined)?.text) ?? DEFAULT_RULES_TEXT;
 
-  return { teachers, priorityGrid: priorityGridFromSlots(slotRows), students, bookings, reviews, logs, studioRules };
+  const pv = (settingRows.find(s => s.key === 'pricing')?.value ?? {}) as Partial<Record<'1v1' | '1v2', Partial<PriceSet>>>;
+  const pick = (k: '1v1' | '1v2'): PriceSet => ({
+    trial: Number(pv[k]?.trial ?? DEFAULT_PRICING[k].trial),
+    p10: Number(pv[k]?.p10 ?? DEFAULT_PRICING[k].p10),
+    p20: Number(pv[k]?.p20 ?? DEFAULT_PRICING[k].p20),
+  });
+  const pricing: Pricing = { '1v1': pick('1v1'), '1v2': pick('1v2') };
+
+  return { teachers, priorityGrid: priorityGridFromSlots(slotRows), students, bookings, reviews, logs, studioRules, pricing };
 }
 
 /** 管理員匯出用：分頁讀取「全部」通知（含稽核還原紀錄，不受畫面上 2000 筆上限限制） */

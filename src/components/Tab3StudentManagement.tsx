@@ -1,6 +1,7 @@
 'use client';
 import { genId } from '../utils/id';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { DEFAULT_PRICING } from '../lib/supabaseData';
 import { Plus, X, Sparkles, UserPlus, Copy, Check, ChevronDown, ChevronUp } from 'lucide-react';
 import { 
   formatDateWithDay, 
@@ -41,7 +42,7 @@ function ArchiveToggle({ archived, name, onToggle }: { archived: boolean; name: 
 // 1. 第一層：學生管理清單
 // ==========================================
 export default function Tab3StudentManagement({ 
-  today,currentUserId, students, onSelectStudent, isCreateModalOpen, setIsCreateModalOpen, onCreateStudent, showToast, teachers, bookings, onSign,
+  today,currentUserId, pricing = DEFAULT_PRICING, students, onSelectStudent, isCreateModalOpen, setIsCreateModalOpen, onCreateStudent, showToast, teachers, bookings, onSign,
   userRole, priorityGrid, checkBooking, onUpdateStudent
 }: any) {
   const now = useNow();
@@ -60,6 +61,29 @@ export default function Tab3StudentManagement({
   const [newInitialCredits, setNewInitialCredits] = useState(10);
   const [isSubmitting, setIsSubmitting] = useState(false); // 防連點送出鎖
   
+  // 正式學員：一堂價格與總價（預設帶入價目表，可修改；改一堂價格自動重算總價，也可直接改總價）
+  const defaultUnitFor = (credits: number): number => (credits >= 20 ? pricing['1v1'].p20 : credits >= 10 ? pricing['1v1'].p10 : pricing['1v1'].trial);
+  const [unitPrice, setUnitPrice] = useState<number>(() => pricing['1v1'].p10);
+  const [totalPrice, setTotalPrice] = useState<number>(() => pricing['1v1'].p10 * 10);
+  const [priceTouched, setPriceTouched] = useState(false);
+  // 堂數 / 價目表變動時：未手動改價則沿用價目表級距；已改價則依一堂價格重算總價
+  useEffect(() => {
+    if (priceTouched) { setTotalPrice(unitPrice * newInitialCredits); return; }
+    const u = defaultUnitFor(newInitialCredits);
+    setUnitPrice(u);
+    setTotalPrice(u * newInitialCredits);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newInitialCredits, pricing]);
+  const onUnitChange = (v: string) => {
+    const u = Math.max(0, parseInt(v, 10) || 0);
+    setPriceTouched(true); setUnitPrice(u); setTotalPrice(u * newInitialCredits);
+  };
+  const onTotalChange = (v: string) => {
+    const tt = Math.max(0, parseInt(v, 10) || 0);
+    setPriceTouched(true); setTotalPrice(tt); setUnitPrice(newInitialCredits > 0 ? Math.round(tt / newInitialCredits) : 0);
+  };
+  const priceInput = 'w-full border border-slate-200 rounded-xl p-2 bg-slate-50 font-bold font-mono outline-none focus:ring-1 focus:ring-rose-400';
+
   // 體驗課專屬欄位
   const todayStr = today;
   const [trialDate, setTrialDate] = useState(todayStr);
@@ -67,6 +91,14 @@ export default function Tab3StudentManagement({
   const [trialMin, setTrialMin] = useState('00');
   const [trialRoom, setTrialRoom] = useState<'large' | 'small'>(() => getDefaultRoomForSchedule(currentUserId, '1v1'));
   const [trialLessonType, setTrialLessonType] = useState<'1v1' | '1v2'>('1v1');
+
+  // 體驗課價格：預設帶價目表（隨課程種類切換），可手動修改
+  const [trialPrice, setTrialPrice] = useState<number>(() => pricing['1v1'].trial);
+  const [trialPriceTouched, setTrialPriceTouched] = useState(false);
+  useEffect(() => {
+    if (!trialPriceTouched) setTrialPrice(pricing[trialLessonType].trial);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trialLessonType, pricing]);
 
   // 正式學員排課設定：固定每週時段 / 無固定時間、各時段類別與教室、取消順延開關
   const createRule = () => ({ id: genId('r'), freq: '每週' as const, day: '一' as const, time: '10:00', startDate: todayStr, lessonType: '1v1' as const, roomType: getDefaultRoomForSchedule(currentUserId, '1v1') });
@@ -186,6 +218,7 @@ export default function Tab3StudentManagement({
             name: newStudentName,
             phone: newStudentPhone,
             note: newStudentNote || '體驗學員',
+            priceNote: `體驗課 ${trialLessonType}｜$${trialPrice.toLocaleString()}`,
             trial: {
               date: trialDate,
               hour: parseInt(trialHour, 10),
@@ -203,6 +236,7 @@ export default function Tab3StudentManagement({
             rules: schedule.noRegularRule ? [] : schedule.rules,
             autoRescheduleOnCancel: schedule.autoRescheduleOnCancel,
             initialCredits: Number(newInitialCredits) || 0,
+            priceNote: `購買 ${Number(newInitialCredits) || 0} 堂｜一堂 $${unitPrice.toLocaleString()}｜總價 $${totalPrice.toLocaleString()}`,
           },
     );
     if (!outcome.ok) {
@@ -218,6 +252,8 @@ export default function Tab3StudentManagement({
     setNewStudentPhone('');
     setNewStudentNote('');
     setSchedule(defaultSchedule());
+    setPriceTouched(false);
+    setTrialPriceTouched(false);
     setTrialLessonType('1v1');
     setTrialRoom(getDefaultRoomForSchedule(currentUserId, '1v1'));
     setIsSubmitting(false);
@@ -272,6 +308,7 @@ export default function Tab3StudentManagement({
                     <div className="flex flex-col gap-0.5 items-start">
                       <div className="flex items-center gap-1.5">
                         <span>{s.name}</span>
+                        {s.isTrial && <span className="text-[9px] bg-emerald-100 text-emerald-700 px-1.5 py-0.2 rounded font-bold whitespace-nowrap">🌱 體驗課</span>}
                         {/* 逾期未簽紅點提示（優雅微型呼吸點，不破壞版面） */}
                         {s.stats.overdueCount > 0 && (
                           <span className="relative flex h-2 w-2" title="有逾期未簽到 / 待結算課堂">
@@ -280,7 +317,6 @@ export default function Tab3StudentManagement({
                           </span>
                         )}
                       </div>
-                      {s.isTrial && <span className="text-[9px] bg-emerald-100 text-emerald-700 px-1.5 py-0.2 rounded font-bold">🌱 體驗客</span>}
                     </div>
                   </td>
                   {opts.showTeacher && (
@@ -498,6 +534,16 @@ export default function Tab3StudentManagement({
                     </div>
                   </div>
 
+                  <div className="flex justify-between items-center bg-white border border-emerald-200 rounded-lg px-2.5 py-1.5 font-bold text-emerald-800">
+                    <span>體驗課價格（{trialLessonType}）</span>
+                    <span className="flex items-center gap-1">$
+                      <input type="number" min={0} value={trialPrice}
+                        onChange={e => { setTrialPriceTouched(true); setTrialPrice(Math.max(0, parseInt(e.target.value, 10) || 0)); }}
+                        className="w-24 border border-slate-200 rounded-lg px-1.5 py-0.5 bg-white font-bold font-mono text-right outline-none focus:ring-1 focus:ring-rose-400" />
+                      / 堂
+                    </span>
+                  </div>
+
                   <BookingCheckCard result={trialCheck} userRole={userRole} teachers={teachers} />
                 </div>
               )}
@@ -513,6 +559,26 @@ export default function Tab3StudentManagement({
                       onChange={e => setNewInitialCredits(Math.max(0, parseInt(e.target.value, 10) || 0))}
                       className="w-full border border-slate-200 rounded-xl p-2 bg-slate-50 font-bold outline-none focus:ring-1 focus:ring-rose-400 font-mono"
                     />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="font-bold text-slate-600 block mb-1">一堂價格</label>
+                      <input type="number" min={0} value={unitPrice} onChange={e => onUnitChange(e.target.value)} className={priceInput} />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-600 block mb-1">總價</label>
+                      <input type="number" min={0} value={totalPrice} onChange={e => onTotalChange(e.target.value)} className={priceInput} />
+                    </div>
+                  </div>
+                  <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-2.5 space-y-1 font-bold text-slate-700 text-[11px]">
+                    <span className="font-black text-amber-800 block">參考價格（每堂）</span>
+                    {(['1v1', '1v2'] as const).map(k => (
+                      <div key={k} className="flex justify-between">
+                        <span>{k}</span>
+                        <span className="font-mono">10 堂 ${pricing[k].p10.toLocaleString()}　20 堂 ${pricing[k].p20.toLocaleString()}</span>
+                      </div>
+                    ))}
                   </div>
 
                   <ScheduleRulesEditor value={schedule} onChange={setSchedule} today={todayStr} teacherId={currentUserId} createRule={createRule} priorityGrid={priorityGrid} teachers={teachers} userRole={userRole} />

@@ -334,6 +334,11 @@ export default function Tab4TeachersManagement({
                           管理者
                         </span>
                       )}
+                      {t.status === 'invited' && (
+                        <span className="text-[9px] bg-slate-100 text-slate-500 border border-slate-300 px-1.5 py-0.5 rounded-md font-bold">
+                          邀請中
+                        </span>
+                      )}
                     </div>
 
                     {/* Daisy (管理者) 不顯示封存鈕 */}

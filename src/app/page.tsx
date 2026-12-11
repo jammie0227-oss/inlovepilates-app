@@ -16,6 +16,8 @@ import {
   toStartsAt,
   uploadSignature,
   type AppData,
+  type Pricing,
+  DEFAULT_PRICING,
 } from '../lib/supabaseData';
 import type { Json, AutoScheduleConflict, StudentRuleInput } from '../lib/database.types';
 
@@ -171,6 +173,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
   const [studioRules, setStudioRules] = useState<string>('');
+  const [pricing, setPricing] = useState<Pricing>(DEFAULT_PRICING);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -198,6 +201,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
       setReviews(d.reviews);
       setLogs(d.logs);
       setStudioRules(d.studioRules);
+      setPricing(d.pricing);
     }
     return d;
   }, [supabase, me.dbId]);
@@ -280,6 +284,21 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
   // ==========================================
 
   /** 學員資料修改：差異摘要由前端組成，寫入由 rpc_update_student 一併產生灰色通知 */
+  /** 管理員編輯他人學生前的提醒（伺服器端另會通知該位老師） */
+  const confirmAdminEdit = async (studentId: string | null | undefined): Promise<boolean> => {
+    if (userRole !== 'admin' || !studentId) return true;
+    const s = students.find(x => x.id === studentId);
+    if (!s || s.teacherId === currentUserId) return true;
+    const tName = teachers[s.teacherId]?.name || '其他';
+    return systemConfirm(
+      `此學生為 ${tName} 老師的學生\n確定更改資訊嗎？\n（更改後會通知 ${tName} 老師）`,
+      '更改他人學生資訊',
+    );
+  };
+  /** 包裝學員內頁的異動動作：先確認，取消則不執行 */
+  const guardEdit = <A extends any[], R>(fn: (...a: A) => R | Promise<R>, cancelled: R) =>
+    async (...a: A): Promise<R> => ((await confirmAdminEdit(selectedStudentId)) ? fn(...a) : cancelled);
+
   const handleUpdateStudent = async (patch: any): Promise<boolean> => {
     const cur = students.find(s => s.id === patch.id);
     if (!cur) return false;
@@ -294,6 +313,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
       .filter(k => k !== 'id' && k !== 'defaultLessonType' && k !== 'lessonType')
       .filter(k => comparable(k, (cur as any)[k]) !== comparable(k, patch[k]));
     if (changes.length === 0) return true;
+    if (!(await confirmAdminEdit(patch.id))) return false;
 
     const statusLabel = (v: StudentItem['status']) => (v === 'archived' ? '已封存' : '上課中');
     const lines = changes.map(k => {
@@ -376,6 +396,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
         p_rules: isTrial ? [] : (p.rules ?? []).map(ruleToInput),
         p_initial_credits: isTrial ? 1 : Math.max(0, Number(p.initialCredits) || 0),
         p_teacher_id: currentUserId,
+        p_purchase_note: p.priceNote || null,
         p_trial_booking: isTrial
           ? {
               starts_at: toStartsAt(p.trial.date, p.trial.hour, p.trial.min),
@@ -887,6 +908,17 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
     }
   };
 
+  const handleSavePricing = async (next: Pricing) => {
+    try {
+      await callRpc(supabase, 'rpc_save_pricing', { p_pricing: next });
+      await refreshAllData();
+      showToast('價目表已更新');
+    } catch (e) {
+      fail(e, '價目表更新失敗');
+      resyncQuietly();
+    }
+  };
+
   const handleSaveRules = async (text: string) => {
     try {
       await callRpc(supabase, 'rpc_save_studio_rules', { p_rules: text });
@@ -1229,14 +1261,15 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
                   onBack={() => { setSelectedStudentId(null); setActiveTab(previousTab); }}
                   bookings={bookings}
                   onUpdateStudent={handleUpdateStudent}
-                  onPurchase={handlePurchase}
-                  onSign={handleSign}
-                  onUpdateBookingNote={handleUpdateBookingNote}
-                  onAutoSchedule={handleAutoSchedule}
-                  onExecuteReschedule={handleExecuteReschedule}
-                  onSettle={handleSettle}
-                  openGlobalBooking={openGlobalBooking}
-                  onClearUpcoming={handleClearUpcoming}
+                  onPurchase={guardEdit(handlePurchase, false)}
+                  pricing={pricing}
+                  onSign={guardEdit(handleSign, undefined as any)}
+                  onUpdateBookingNote={guardEdit(handleUpdateBookingNote, undefined as any)}
+                  onAutoSchedule={guardEdit(handleAutoSchedule, null)}
+                  onExecuteReschedule={guardEdit(handleExecuteReschedule, undefined as any)}
+                  onSettle={guardEdit(handleSettle, undefined as any)}
+                  openGlobalBooking={async (preset?: any) => { if (await confirmAdminEdit(selectedStudentId)) openGlobalBooking(preset); }}
+                  onClearUpcoming={guardEdit(handleClearUpcoming, undefined as any)}
                   students={students}
                   priorityGrid={priorityGrid}
                   showToast={showToast}
@@ -1262,6 +1295,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
                   showToast={showToast}
                   teachers={teachers}
                   bookings={bookings}
+                  pricing={pricing}
                 />
               )
             )}
@@ -1317,6 +1351,8 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
                 onMarkRead={handleMarkRead} 
                 studioRules={studioRules} 
                 onSaveRules={handleSaveRules} 
+                pricing={pricing}
+                onSavePricing={handleSavePricing}
                 onFetchFullAudit={() => fetchAllNotificationsForExport(supabase)}
                 showToast={showToast}
               />

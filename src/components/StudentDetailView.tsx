@@ -1,6 +1,7 @@
 'use client';
 import { genId } from '../utils/id';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { DEFAULT_PRICING } from '../lib/supabaseData';
 import { Plus, Edit3, Clock, ZoomIn, X, History, CreditCard, Sparkles, FileText, AlertTriangle, Copy, Check, Archive, ArchiveRestore, Trash2 } from 'lucide-react';
 import { 
   formatTimeStr, 
@@ -22,7 +23,7 @@ import { useNow } from '../utils/useToday';
 export default function StudentDetailView({ 
   today,student, onBack, bookings, onUpdateStudent, onPurchase, onSign, onUpdateBookingNote, onAutoSchedule, onExecuteReschedule, openGlobalBooking, onClearUpcoming, showToast, currentUserId, teachers, userRole,
   students, priorityGrid, onSettle,
-  externalBuyModalOpen, setExternalBuyModalOpen
+  externalBuyModalOpen, setExternalBuyModalOpen, pricing = DEFAULT_PRICING
 }: any) {
   const [expandHistory, setExpandHistory] = useState(false);
   const [expandUpcoming, setExpandUpcoming] = useState(false);
@@ -40,11 +41,27 @@ export default function StudentDetailView({
     if (setExternalBuyModalOpen) setExternalBuyModalOpen(false);
   };
 
+  // 續課價格：依課程種類與堂數帶入價目表預設（10 堂以上 / 20 堂以上級距），可改一堂價格或總價
+  const defaultBuyType: '1v1' | '1v2' = (student.rules || []).some((r: any) => r.lessonType === '1v2') && !(student.rules || []).some((r: any) => r.lessonType === '1v1') ? '1v2' : '1v1';
+  const [buyType, setBuyType] = useState<'1v1' | '1v2'>(defaultBuyType);
+  const tierUnit = (type: '1v1' | '1v2', credits: number) => (credits >= 20 ? pricing[type].p20 : credits >= 10 ? pricing[type].p10 : pricing[type].trial);
   const [buyCredits, setBuyCredits] = useState(10);
-  const [buyPrice, setBuyPrice] = useState(22000);
-  const unitPrice = useMemo(() => {
-    return buyCredits > 0 ? Math.round(buyPrice / buyCredits) : 0;
-  }, [buyCredits, buyPrice]);
+  const [unitPrice, setUnitPrice] = useState<number>(() => tierUnit(defaultBuyType, 10));
+  const [buyPrice, setBuyPrice] = useState<number>(() => tierUnit(defaultBuyType, 10) * 10);
+  const [buyTouched, setBuyTouched] = useState(false);
+  useEffect(() => {
+    if (buyTouched) { setBuyPrice(unitPrice * buyCredits); return; }
+    const u = tierUnit(buyType, buyCredits);
+    setUnitPrice(u); setBuyPrice(u * buyCredits);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buyCredits, buyType, pricing]);
+  // 每次開啟續課視窗都回到預設值
+  useEffect(() => {
+    if (isBuyOpen) { setBuyTouched(false); setBuyType(defaultBuyType); setBuyCredits(10); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isBuyOpen]);
+  const onUnitChange = (v: string) => { const u = Math.max(0, parseInt(v, 10) || 0); setBuyTouched(true); setUnitPrice(u); setBuyPrice(u * buyCredits); };
+  const onTotalChange = (v: string) => { const t = Math.max(0, parseInt(v, 10) || 0); setBuyTouched(true); setBuyPrice(t); setUnitPrice(buyCredits > 0 ? Math.round(t / buyCredits) : 0); };
 
   // 合約詳細檢視彈窗
   const [selectedContract, setSelectedContract] = useState<any | null>(null);
@@ -116,7 +133,7 @@ export default function StudentDetailView({
   };
 
   // 兩種排課方式的試算已由伺服器端 rpc_auto_schedule_student 負責，彈窗僅顯示一般提醒
-  const schedulePreview = { horizonWarning: userRole !== 'admin', append_remaining: 0, replace_future: 0 };
+  const schedulePreview = { horizonWarning: userRole !== 'admin' || teachers?.[student.teacherId]?.role !== 'admin', append_remaining: 0, replace_future: 0 };
 
   // 執行自動排課（'append_remaining' 接續排課 → continue；'replace_future' 全部重新排課 → restart）
   const [scheduling, setScheduling] = useState(false);
@@ -402,20 +419,39 @@ export default function StudentDetailView({
                   />
                 </div>
                 <div>
-                  <label className="font-bold text-slate-600 block mb-1">合約總金額 (NT$)</label>
-                  <input
-                    type="number"
-                    value={buyPrice}
-                    onChange={e => setBuyPrice(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                    className="w-full border border-slate-200 rounded-xl p-2 bg-slate-50 font-bold outline-none font-mono"
-                  />
+                  <label className="font-bold text-slate-600 block mb-1">價目類型</label>
+                  <select
+                    value={buyType}
+                    onChange={ev => setBuyType(ev.target.value as '1v1' | '1v2')}
+                    className="w-full border border-slate-200 rounded-xl p-2 bg-slate-50 font-bold outline-none"
+                  >
+                    <option value="1v1">1v1 單人</option>
+                    <option value="1v2">1v2 雙人</option>
+                  </select>
                 </div>
               </div>
 
-              {/* 單堂自動試算卡片 */}
-              <div className="p-2.5 bg-rose-50/70 border border-rose-200 rounded-xl flex justify-between items-center">
-                <span className="font-bold text-rose-800">單堂平均金額：</span>
-                <span className="font-black font-mono text-sm text-rose-600">NT$ {unitPrice.toLocaleString()} / 堂</span>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="font-bold text-slate-600 block mb-1">一堂價格 (NT$)</label>
+                  <input type="number" min={0} value={unitPrice} onChange={ev => onUnitChange(ev.target.value)}
+                    className="w-full border border-slate-200 rounded-xl p-2 bg-slate-50 font-bold outline-none font-mono" />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-600 block mb-1">總價 (NT$)</label>
+                  <input type="number" min={0} value={buyPrice} onChange={ev => onTotalChange(ev.target.value)}
+                    className="w-full border border-slate-200 rounded-xl p-2 bg-slate-50 font-bold outline-none font-mono" />
+                </div>
+              </div>
+
+              <div className="p-2.5 bg-rose-50/70 border border-rose-200 rounded-xl space-y-1 font-bold text-[11px] text-rose-800">
+                <span className="font-black block">參考價格（每堂）</span>
+                {(['1v1', '1v2'] as const).map(k => (
+                  <div key={k} className="flex justify-between">
+                    <span>{k}</span>
+                    <span className="font-mono">10 堂 ${pricing[k].p10.toLocaleString()}　20 堂 ${pricing[k].p20.toLocaleString()}</span>
+                  </div>
+                ))}
               </div>
 
               <div>

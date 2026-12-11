@@ -530,6 +530,10 @@ export type Database = {
         Args: { p_teacher_id: string; p_patch: Json };
         Returns: { teacher_id: string; status: TeacherStatus };
       };
+      rpc_save_pricing: {
+        Args: { p_pricing: Json };
+        Returns: { changed: boolean };
+      };
       rpc_save_studio_rules: {
         Args: { p_rules: string };
         Returns: { changed: boolean };

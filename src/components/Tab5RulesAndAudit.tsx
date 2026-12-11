@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Bell, Download, CheckCheck, RotateCcw, ChevronDown, ChevronUp, BookOpen, Edit3, Calendar, X, Lock } from 'lucide-react';
 import { formatDateWithDay, formatTimeStr } from '../constants';
 import { formatTimestamp, getLogSeverity, isLogReadBy, isLogVisibleTo, isPendingApproval, noticeToPlainText, REVIEW_TAG, ROOM_NAME } from '../utils/bookingRules';
@@ -23,14 +23,28 @@ export default function Tab5RulesAndAudit({
   onMarkRead, 
   studioRules, 
   onSaveRules, 
+  pricing,
+  onSavePricing,
   onFetchFullAudit,
   showToast
 }: any) {
   const [slotModal, setSlotModal] = useState<string | null>(null);
   // 指派彈窗草稿：同一時段（不分教室）最多 2 位不同優先老師
   const [slotDraft, setSlotDraft] = useState<string[]>([]);
+  // 整張網格的暫存：彈窗只改暫存，按「儲存變更」才一次送出（只產生一則通知）
+  const [pendingGrid, setPendingGrid] = useState<Record<string, string[]>>(priorityGrid);
+  const [savingPriority, setSavingPriority] = useState(false);
+  useEffect(() => { setPendingGrid(priorityGrid); setSavingPriority(false); }, [priorityGrid]);
+  const changedSlotKeys = useMemo(() => {
+    const keys = new Set([...Object.keys(priorityGrid), ...Object.keys(pendingGrid)]);
+    return [...keys].filter(k => {
+      const a = (priorityGrid[k] || []) as string[];
+      const b = (pendingGrid[k] || []) as string[];
+      return a.length !== b.length || a.some(id => !b.includes(id));
+    });
+  }, [priorityGrid, pendingGrid]);
   const openSlotModal = (slotKey: string) => {
-    setSlotDraft([...(priorityGrid[slotKey] || [])]);
+    setSlotDraft([...(pendingGrid[slotKey] || [])]);
     setSlotModal(slotKey);
   };
   const [expandLogs, setExpandLogs] = useState(false);
@@ -42,6 +56,13 @@ export default function Tab5RulesAndAudit({
   const [priorityOpen, setPriorityOpen] = useState(false);
   const [isEditingRules, setIsEditingRules] = useState(false);
   const [rulesDraft, setRulesDraft] = useState(studioRules || '');
+  // 價目表（管理員可調整，其他老師僅顯示）
+  const [pricingDraft, setPricingDraft] = useState<any>(pricing);
+  const [savingPricing, setSavingPricing] = useState(false);
+  useEffect(() => { setPricingDraft(pricing); }, [pricing]);
+  const pricingDirty = JSON.stringify(pricingDraft) !== JSON.stringify(pricing);
+  const setPriceField = (k: string, f: string, v: string) =>
+    setPricingDraft((p: any) => ({ ...p, [k]: { ...p[k], [f]: Math.max(0, parseInt(v, 10) || 0) } }));
 
   const days = ['一', '二', '三', '四', '五', '六', '日'];
   const hours = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
@@ -402,6 +423,9 @@ export default function Tab5RulesAndAudit({
                       <span className="font-black text-slate-800 bg-slate-200/60 px-1.5 py-0.5 rounded text-[10px] shrink-0">
                         {l.typeStr}
                       </span>
+                      {l.adminEdit && (
+                        <span className="font-black text-amber-800 bg-amber-200/70 px-1.5 py-0.5 rounded text-[10px] shrink-0">管理員異動</span>
+                      )}
                       {/* 有標題的通知由第二行顯示老師與學員；僅在操作者不是標題中的老師時保留操作者 */}
                       {(!l.title || !l.title.startsWith(teacherClean)) && (
                         <span className="font-bold text-slate-700 font-sans break-words min-w-0">{teacherClean}</span>
@@ -508,7 +532,7 @@ export default function Tab5RulesAndAudit({
               </span>
             ))}
             <span className="text-slate-300">|</span>
-            <span className="text-slate-400 font-normal">左格: 大教室 / 右格: 小教室 / 長條: 不限教室</span>
+            <span className="text-slate-400 font-normal">每格最多 2 位優先老師（不分教室）</span>
           </div>
         </button>
         
@@ -534,7 +558,7 @@ export default function Tab5RulesAndAudit({
                       </td>
                       {days.map(d => {
                         const slotKey = `${d}-${h}`;
-                        const slotTeachers = ((priorityGrid[slotKey] || []) as string[]).map(id => teachers[id]).filter(Boolean);
+                        const slotTeachers = ((pendingGrid[slotKey] || []) as string[]).map(id => teachers[id]).filter(Boolean);
 
                         return (
                           <td 
@@ -542,7 +566,7 @@ export default function Tab5RulesAndAudit({
                             onClick={() => { if (userRole === 'admin') openSlotModal(slotKey); }} 
                             className={`py-1.5 px-0.5 border-r border-slate-100 last:border-r-0 transition ${
                               userRole === 'admin' ? 'cursor-pointer hover:bg-rose-50/80' : ''
-                            }`}
+                            } ${changedSlotKeys.includes(slotKey) ? 'bg-amber-50 ring-1 ring-inset ring-amber-300' : ''}`}
                           >
                             <div className="flex justify-center items-center gap-0.5">
                               {slotTeachers.map((t: any) => (
@@ -561,9 +585,70 @@ export default function Tab5RulesAndAudit({
                 </tbody>
               </table>
             </div>
+            {userRole === 'admin' && changedSlotKeys.length > 0 && (
+              <div className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-2xl p-2.5">
+                <span className="flex-1 text-[11px] font-bold text-amber-800">尚有 {changedSlotKeys.length} 格未儲存</span>
+                <button
+                  type="button"
+                  disabled={savingPriority}
+                  onClick={() => setPendingGrid(priorityGrid)}
+                  className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-600 font-bold text-[11px] hover:bg-slate-50 disabled:opacity-50"
+                >
+                  放棄
+                </button>
+                <button
+                  type="button"
+                  disabled={savingPriority}
+                  onClick={async () => {
+                    setSavingPriority(true);
+                    try { await onSavePriority(pendingGrid); } finally { setSavingPriority(false); }
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-bold text-[11px] shadow-xs disabled:opacity-50"
+                >
+                  {savingPriority ? '儲存中…' : '儲存變更'}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
+
+      {/* 價目表 */}
+      {pricingDraft && (
+        <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-2xs space-y-3 text-xs">
+          <h3 className="font-black text-slate-800 border-b border-slate-100 pb-2">💰 課程參考價格（每堂）</h3>
+          <div className="space-y-2">
+            {(['1v1', '1v2'] as const).map(k => (
+              <div key={k} className="grid grid-cols-[2.5rem_1fr_1fr_1fr] gap-2 items-end">
+                <span className="font-black text-slate-700 pb-1.5">{k}</span>
+                {([['trial', '體驗課'], ['p10', '10 堂'], ['p20', '20 堂']] as const).map(([f, label]) => (
+                  <label key={f} className="block">
+                    <span className="text-[10px] font-bold text-slate-500">{label}</span>
+                    <input
+                      type="number" min={0}
+                      disabled={userRole !== 'admin'}
+                      value={pricingDraft[k][f]}
+                      onChange={e => setPriceField(k, f, e.target.value)}
+                      className="w-full border border-slate-200 rounded-lg p-1.5 bg-slate-50 font-bold font-mono outline-none focus:ring-1 focus:ring-rose-400 disabled:opacity-70"
+                    />
+                  </label>
+                ))}
+              </div>
+            ))}
+          </div>
+          {userRole === 'admin' && (
+            <div className="flex justify-end gap-2">
+              <button disabled={!pricingDirty || savingPricing} onClick={() => setPricingDraft(pricing)}
+                className="px-3 py-1.5 rounded-lg bg-slate-100 font-bold text-slate-600 disabled:opacity-40">還原</button>
+              <button
+                disabled={!pricingDirty || savingPricing}
+                onClick={async () => { setSavingPricing(true); try { await onSavePricing(pricingDraft); } finally { setSavingPricing(false); } }}
+                className="px-3 py-1.5 rounded-lg bg-rose-500 text-white font-bold disabled:opacity-40"
+              >{savingPricing ? '儲存中…' : '儲存價格'}</button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 4. 館內管理規範 */}
       <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-2xs space-y-3 text-xs">
@@ -665,20 +750,17 @@ export default function Tab5RulesAndAudit({
               </button>
               <button 
                 onClick={() => {
-                  const cur = (priorityGrid[slotModal] || []) as string[];
-                  const changed = cur.length !== slotDraft.length || cur.some(id => !slotDraft.includes(id));
-                  if (changed) {
-                    const next = { ...priorityGrid };
+                  setPendingGrid(g => {
+                    const next = { ...g };
                     if (slotDraft.length === 0) delete next[slotModal];
                     else next[slotModal] = slotDraft;
-                    onSavePriority(next);
-                  }
+                    return next;
+                  });
                   setSlotModal(null);
-                  if (changed) showToast('優先時段更新中…');
                 }} 
                 className="flex-1 bg-rose-500 hover:bg-rose-600 transition text-white py-2.5 rounded-xl font-bold shadow-xs"
               >
-                儲存指派
+                套用到此格
               </button>
             </div>
           </div>

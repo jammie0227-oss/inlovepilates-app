@@ -531,6 +531,7 @@ export const checkBookingTimeConstraints = ({
   today,
   priorityGrid = {},
   priorityRole = userRole,
+  limitRole = userRole,
 }: {
   dateStr: string;
   startHour: number;
@@ -544,9 +545,11 @@ export const checkBookingTimeConstraints = ({
   priorityGrid?: PriorityGrid;
   /** 判定優先時段是否送審所用的身分；預設同操作者 */
   priorityRole?: UserRole;
+  /** 90 天上限所用的身分；預設同操作者（管理員代一般老師排課時應傳授課老師身分） */
+  limitRole?: UserRole;
 }): TimeConstraintResult => {
   // 1. 一般老師最多預約未來 90 天
-  if (userRole !== 'admin' && diffDays(dateStr, today) > 90) {
+  if (limitRole !== 'admin' && diffDays(dateStr, today) > 90) {
     return {
       allowed: false,
       requiresReview: false,
@@ -720,6 +723,8 @@ export const validateAndBuildBooking = ({
       priorityGrid,
       // 新增預約：優先時段以授課老師身分判定（管理員代排亦同）；改期仍依操作者
       priorityRole: mode === 'create' ? getScheduleRole(input.teacherId) : userRole,
+      // 預約上限（90 天）：管理員代一般老師排課時，沿用一般老師的限制
+      limitRole: getScheduleRole(input.teacherId),
     });
     if (!tc.allowed) return fail(tc.reason || '不符合預約時間規定', 'time');
     if (tc.requiresReview && mode === 'reschedule') {
