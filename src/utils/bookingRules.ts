@@ -359,7 +359,14 @@ export const resolveRoomAssignment = ({
   const smallFree = smallBusy.length === 0;
 
   if (lessonType === '1v1') {
-    if (requestedRoom === 'small') return { roomType: 'small', roomFull: !smallFree };
+    // 兩間教室盡可能被使用：指定小教室但已被佔、大教室空閒 → 自動改排大教室
+    if (requestedRoom === 'small') {
+      if (smallFree) return { roomType: 'small' };
+      if (largeFree) {
+        return { roomType: 'large', notice: '小教室該時段已滿，系統已自動為您改排至大教室', canYield: true };
+      }
+      return { roomType: 'small', roomFull: true };
+    }
     // 情境 A：大教室空閒 → 成立並標記可讓位
     if (largeFree) return { roomType: 'large', canYield: true };
     // 情境 B：大教室已滿 → 導回小教室
