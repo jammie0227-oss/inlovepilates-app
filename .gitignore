@@ -40,3 +40,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# 一次性 Playwright UI 探索腳本（含真實學員姓名與寫死路徑，不納入版本控制）
+/scripts/ui-e2e-playwright/
