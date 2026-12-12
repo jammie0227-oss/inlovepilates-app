@@ -313,10 +313,11 @@ export interface AppData {
 const PAGE = 1000;
 async function fetchAll<T>(
   run: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  maxRows = Infinity,
 ): Promise<T[]> {
   const out: T[] = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await run(from, from + PAGE - 1);
+  for (let from = 0; from < maxRows; from += PAGE) {
+    const { data, error } = await run(from, Math.min(from + PAGE, maxRows) - 1);
     if (error) throw new Error(error.message);
     out.push(...(data ?? []));
     if (!data || data.length < PAGE) break;
@@ -354,7 +355,7 @@ export async function loadAllData(
     fetchAll<BookingRow>((a, b) => supabase.from('bookings').select('*').eq('is_deleted', false).order('starts_at').range(a, b)),
     fetchAll<ReviewRequestRow>((a, b) => supabase.from('review_requests').select('*').order('created_at', { ascending: false }).range(a, b)),
     fetchAll<ReviewBookingRow>((a, b) => supabase.from('review_bookings').select('*').range(a, b)),
-    fetchAll<NotificationRow>((a, b) => supabase.from('notifications').select('*').or('metadata->>audit.is.null,metadata->>audit.neq.true').order('created_at', { ascending: false }).range(a, Math.min(b, 1999))),
+    fetchAll<NotificationRow>((a, b) => supabase.from('notifications').select('*').or('metadata->>audit.is.null,metadata->>audit.neq.true').order('created_at', { ascending: false }).range(a, b), 2000),
     fetchAll<{ notification_id: string }>((a, b) => supabase.from('notification_reads').select('notification_id').eq('teacher_id', me.dbId).range(a, b)),
     fetchAll<SettlementRow>((a, b) => supabase.from('settlements').select('*').range(a, b)),
     fetchAll<{ key: string; value: unknown }>((a, b) => supabase.from('studio_settings').select('key, value').range(a, b)),
