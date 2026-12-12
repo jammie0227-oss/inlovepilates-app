@@ -3,9 +3,9 @@ import React, { useState, useMemo } from 'react';
 import { Users, FileSpreadsheet, ChevronDown, ChevronUp, Mail, Link2, ArrowLeft, Edit3, X, UserPlus, Check, Lock } from 'lucide-react';
 import { BookingStatusBadge } from './SignatureModals';
 import { PRESET_COLORS, formatTimeStr, formatDateWithDay } from '../constants';
-import { deriveMonthKeys, deriveTeacherMonthKeys, formatMonthKey, calculateTeacherMonthlyStats, sumTeacherMonthStats, filterMonthBookings, monthKeyOf, compareByStart, REVIEW_TAG } from '../utils/bookingRules';
+import { isActionableBooking, isFutureLesson, deriveMonthKeys, deriveTeacherMonthKeys, formatMonthKey, calculateTeacherMonthlyStats, sumTeacherMonthStats, filterMonthBookings, monthKeyOf, compareByStart, REVIEW_TAG } from '../utils/bookingRules';
 import type { TeacherMonthStats } from '../utils/bookingRules';
-import type { TeacherProfile } from '../types';
+import type { TeacherProfile, StudentItem, BookingItem } from '../types';
 import { systemAlert } from '../utils/systemAlert';
 import { downloadCsv } from '../utils/csv';
 import { buildTeacherStatsCsv } from '../utils/teacherStatsCsv';
@@ -74,6 +74,7 @@ export default function Tab4TeachersManagement({
   onUpdateTeacher, 
   onInviteTeacher, 
   bookings, 
+  students,
   today,
   priorityGrid,
   onSelectTeacher, 
@@ -94,6 +95,18 @@ export default function Tab4TeachersManagement({
   const [accordionOpen, setAccordionOpen] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [colorPickerTarget, setColorPickerTarget] = useState<string | null>(null);
+  // 封存前檢查：名下仍有在學學員 / 未來課堂時，先提示改派（封存不會自動轉移）
+  const [archiveTarget, setArchiveTarget] = useState<{ id: string; name: string; students: string[]; lessons: number } | null>(null);
+  const requestArchive = (t: { id: string; name: string }) => {
+    const owned = ((students ?? []) as StudentItem[]).filter(s => s.teacherId === t.id && s.status !== 'archived').map(s => s.name as string);
+    const lessons = (bookings as BookingItem[]).filter(b =>
+      b.teacherId === t.id && isActionableBooking(b) && isFutureLesson(b.date, b.startHour, b.startMin, now)).length;
+    if (owned.length === 0 && lessons === 0) {
+      onUpdateTeacher(t.id, { status: 'archived' }, `${t.name} 老師已移至封存`);
+      return;
+    }
+    setArchiveTarget({ id: t.id, name: t.name, students: owned, lessons });
+  };
 
   // 新增老師表單狀態
   const [newTeacherName, setNewTeacherName] = useState('');
@@ -346,7 +359,7 @@ export default function Tab4TeachersManagement({
                       <button
                         onClick={(e) => { 
                           e.stopPropagation(); 
-                          onUpdateTeacher(t.id, { status: 'archived' }, `${t.name} 老師已移至封存`); 
+                          requestArchive(t);
                         }}
                         className="text-[10px] px-2.5 py-1 rounded-full font-bold bg-slate-100 text-slate-500 hover:bg-slate-200 transition shadow-2xs"
                       >
@@ -430,6 +443,29 @@ export default function Tab4TeachersManagement({
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* 封存前提示：名下仍有學員 / 未來課堂 */}
+      {archiveTarget && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-3 border border-slate-100 text-xs">
+            <h3 className="text-sm font-black text-slate-800">⚠️ {archiveTarget.name} 老師名下仍有資料</h3>
+            <p className="text-slate-600 leading-relaxed">
+              封存<strong>不會</strong>自動轉移學員與課堂：
+              {archiveTarget.students.length > 0 && <><br />・在學學員 {archiveTarget.students.length} 位（{archiveTarget.students.slice(0, 5).join('、')}{archiveTarget.students.length > 5 ? '…' : ''}）</>}
+              {archiveTarget.lessons > 0 && <><br />・未來課堂 {archiveTarget.lessons} 堂</>}
+              <br />建議先到「學生管理」對各學員使用「更換負責老師」（課堂會一併轉移），再回來封存。
+              <span className="text-slate-400">（被隱私鎖上鎖的學員不會列在此處。）</span>
+            </p>
+            <div className="flex gap-2 pt-1">
+              <button onClick={() => setArchiveTarget(null)} className="flex-1 py-2 rounded-xl font-bold bg-slate-800 text-white">先去改派</button>
+              <button
+                onClick={() => { const t = archiveTarget; setArchiveTarget(null); onUpdateTeacher(t.id, { status: 'archived' }, `${t.name} 老師已移至封存`); }}
+                className="flex-1 py-2 rounded-xl font-bold bg-slate-100 text-slate-500 hover:bg-slate-200"
+              >仍要封存</button>
+            </div>
           </div>
         </div>
       )}

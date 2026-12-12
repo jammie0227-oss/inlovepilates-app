@@ -493,14 +493,19 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
       if (res.rebated_booking_id) {
         systemAlert('已自動回扣最遠日期的預排課程，避免總堂數超出', '預排課程已回扣');
       }
-      if (res.room_notice) showToast(res.room_notice);
+      // 教室調度提示與結果合併成同一則 toast（toast 只有一個，分開顯示會被後者覆蓋）
+      // 前端會先決定最終教室再送出，伺服器端因此不一定回報 room_notice；兩邊的提示擇一使用
+      const roomNotice = res.room_notice || validation.notices[0] || '';
+      const withNotice = (msg: string) => (roomNotice ? `${msg}（${roomNotice}）` : msg);
       if (res.swapped_booking_ids.length > 0) {
-        showToast(`調度成功：${swapSummary(res.swapped_booking_ids.length)}`);
+        showToast(withNotice(`調度成功：${swapSummary(res.swapped_booking_ids.length)}`));
       } else if (res.status === 'special_pending') {
-        showToast(`已送交${REVIEW_TAG}，待管理員核准`);
+        showToast(withNotice(`已送交${REVIEW_TAG}，待管理員核准`));
       } else if (!opts.silentSuccess) {
         const owner = res.priority_teacher_id ? teachers[res.priority_teacher_id]?.name : '';
-        showToast(owner ? `預約建立成功！已通知 ${owner} 老師（優先時段）` : '預約建立成功！');
+        showToast(withNotice(owner ? `預約建立成功！已通知 ${owner} 老師（優先時段）` : '預約建立成功！'));
+      } else if (roomNotice) {
+        showToast(roomNotice);
       }
       return true;
     } catch (e) {
@@ -611,6 +616,22 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
       const roomDot = b.roomType === 'large' ? '🟣 大教室' : '🟢 小教室';
       return `${roomDot} ${formatDateWithDay(b.date)} ${formatTimeStr(b.startHour, b.startMin)} (${b.lessonType})`;
     }).join('\n');
+    // 固定時段指定的教室被佔而改排到另一間：列入結果彈窗提示
+    const stuRules = fresh.students.find(x => x.id === studentId)?.rules ?? [];
+    const roomLabel = (r: 'large' | 'small') => (r === 'large' ? '大教室' : '小教室');
+    const suggestedRoomSwaps = created.flatMap(b => {
+      const wd = DAY_LABELS[new Date(`${b.date}T00:00:00Z`).getUTCDay()];
+      const time = formatTimeStr(b.startHour, b.startMin);
+      const rule = stuRules.find(r => r.day === wd && r.roomType && r.time?.slice(0, 5) === time.slice(0, 5));
+      if (!rule?.roomType || rule.roomType === b.roomType) return [];
+      return [{ date: formatDateWithDay(b.date), time, targetRoom: b.roomType,
+        reason: `${roomLabel(rule.roomType)}該時段已滿，已自動改排至${roomLabel(b.roomType)}` }];
+    });
+    if (suggestedRoomSwaps.length > 0) {
+      systemAlert(`固定時段指定的教室已被佔用，其中 ${suggestedRoomSwaps.length} 堂已自動改排至另一間教室：\n` +
+        suggestedRoomSwaps.slice(0, 8).map(w => `・${w.date} ${w.time}：${w.reason}`).join('\n') +
+        (suggestedRoomSwaps.length > 8 ? `\n…等共 ${suggestedRoomSwaps.length} 堂` : ''), '教室調度');
+    }
     const skipped = [
       ...res.skipped_conflicts.map(c => `略過 ${c.date} 週${DAY_LABELS[c.weekday] ?? ''} ${c.time}：${c.message}`),
       ...(res.shortfall > 0 ? [`尚有 ${res.shortfall} 堂因時段衝突或超過預約上限而未排入`] : []),
@@ -644,6 +665,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
       scheduledCount: res.created,
       remainingUnscheduled: res.shortfall,
       nonPriorityCount: res.pending_review,
+      suggestedRoomSwaps,
     };
   };
 
@@ -1324,6 +1346,7 @@ function HomeInner({ me, onLogout }: { me: CurrentUser; onLogout: () => void }) 
                   onUpdateTeacher={handleUpdateTeacher} 
                   onInviteTeacher={handleInviteTeacher} 
                   bookings={bookings} 
+                  students={students}
                   today={today}
                   priorityGrid={priorityGrid}
                   onSelectTeacher={setSelectedTeacherId} 

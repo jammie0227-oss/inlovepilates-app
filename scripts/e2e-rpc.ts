@@ -4,11 +4,14 @@
  * 需要 .env.local（URL / anon / service role）與 .env.test（TEST_* 帳密，已被 .gitignore 排除）
  * 所有測試學員皆以「測試-」開頭，執行前後都會清除。
  */
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolve } from 'node:path';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { resolveRoomAssignment } from '../src/utils/bookingRules';
+import { splitTimestamp } from '../src/lib/supabaseData';
+import type { BookingItem } from '../src/types';
 
 for (const f of ['.env.local', '.env.test']) {
   const p = resolve(process.cwd(), f);
@@ -18,6 +21,7 @@ const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const ANON = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 const SVC = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 const PREFIX = '測試-';
+const RUN_START = new Date(Date.now() - 60000).toISOString(); // 本次執行建立的測試學員（避免 .in() 帶入全部歷史學員，網址過長會靜默失敗）
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type C = SupabaseClient<any, any, any>;
@@ -75,6 +79,10 @@ function taipeiDate(offsetDays: number): { ymd: string; weekday: number } {
   const d = new Date(Date.now() + offsetDays * 86400000 + 8 * 3600000); // 以 UTC 欄位表示台北時間
   return { ymd: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`, weekday: d.getUTCDay() };
 }
+const taipeiParts = (iso: string) => {
+  const d = new Date(new Date(iso).getTime() + 8 * 3600000);
+  return { ymd: [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()] as number[], hour: d.getUTCHours() };
+};
 const at = (offsetDays: number, hour: number, min = 0) =>
   `${taipeiDate(offsetDays).ymd}T${pad(hour)}:${pad(min)}:00+08:00`;
 
@@ -82,13 +90,27 @@ const at = (offsetDays: number, hour: number, min = 0) =>
 // credit_ledger 為 append-only（刻意設計，無法刪除），所以測試資料改為：取消仍有效的預約、封存學員、刪除通知
 async function cleanup() {
   const { data: ss } = await svc.from('students').select('id').like('name', `${PREFIX}%`);
-  const ids = (ss ?? []).map((s: any) => s.id);
-  if (!ids.length) return;
-  await svc.from('bookings').update({ status: 'cancelled', cancelled_at: new Date().toISOString() })
+  const allIds = (ss ?? []).map((s: any) => s.id);
+  if (!allIds.length) return;
+  // 測試學員會逐次累積；.in() 帶幾百個 uuid 會超過網址長度而「靜默失敗」，所以分批處理
+  for (let i = 0; i < allIds.length; i += 40) await cleanupChunk(allIds.slice(i, i + 40));
+  const { data: ns } = await svc.from('notifications').select('id, metadata').like('category', '%').limit(5000);
+  const nids = (ns ?? []).filter((n: any) => allIds.includes(n.metadata?.student_id)).map((n: any) => n.id);
+  if (nids.length) {
+    for (let i = 0; i < nids.length; i += 40) {
+      await svc.from('notification_reads').delete().in('notification_id', nids.slice(i, i + 40));
+      await svc.from('notifications').delete().in('id', nids.slice(i, i + 40));
+    }
+  }
+}
+async function cleanupChunk(ids: string[]) {
+  const e1 = await svc.from('bookings').update({ status: 'cancelled', cancelled_at: new Date().toISOString() })
     .in('student_id', ids).in('status', ['confirmed', 'special_pending']);
+  if (e1.error) console.log('  ! 取消預約失敗：' + e1.error.message);
   // 已簽到的測試課仍佔用時段，會讓下次執行撞到排他約束 → 搬到兩年前
-  const { data: keep } = await svc.from('bookings').select('id,starts_at').in('student_id', ids)
+  const { data: keep, error: ke } = await svc.from('bookings').select('id,starts_at').in('student_id', ids)
     .in('status', ['signed', 'makeup_signed', 'system_signed']).gt('starts_at', new Date(Date.now() - 1000 * 86400000).toISOString());
+  if (ke) console.log('  ! 查詢已簽到測試課失敗：' + ke.message);
   for (const b of keep ?? []) {
     let moved = false;
     for (let i = 0; i < 8 && !moved; i++) { // 隨機搬到 3~15 年前，避免與先前搬走的課重疊
@@ -99,12 +121,9 @@ async function cleanup() {
     if (!moved) console.log('  ! 搬移測試課失敗');
   }
   await svc.from('students').update({ status: 'archived' }).in('id', ids);
-  const { data: ns } = await svc.from('notifications').select('id, metadata').like('category', '%').limit(5000);
-  const nids = (ns ?? []).filter((n: any) => ids.includes(n.metadata?.student_id)).map((n: any) => n.id);
-  if (nids.length) {
-    await svc.from('notification_reads').delete().in('notification_id', nids);
-    await svc.from('notifications').delete().in('id', nids);
-  }
+  // 待審的測試審核單（課堂已取消）會殘留在管理員審核清單 → 一併刪除（review_bookings 隨之連動刪除）
+  const { data: rrs } = await svc.from('review_requests').select('id').in('student_id', ids).eq('status', 'pending');
+  if ((rrs ?? []).length) await svc.from('review_requests').delete().in('id', rrs!.map((r: any) => r.id));
 }
 
 // ---------------------------------------------------------------- main
@@ -643,8 +662,8 @@ async function main() {
   // =============================================================== N. 稽核紀錄品質
   console.log('\nN. 稽核紀錄');
   await t('測試學員的 audit_log：每列都有 event_type / category / title，且 metadata.event_type 一致', async () => {
-    const { data: ss } = await svc.from('students').select('id').like('name', `${PREFIX}%`);
-    const { data } = await svc.from('audit_log').select('event_type,category,title,actor_id,metadata').in('student_id', (ss ?? []).map((x: any) => x.id));
+    const { data: ss } = await svc.from('students').select('id').like('name', `${PREFIX}%`).gte('created_at', RUN_START);
+    const { data, error: ae } = await svc.from('audit_log').select('event_type,category,title,actor_id,metadata').in('student_id', (ss ?? []).map((x: any) => x.id));
     const L = data ?? [];
     assert(L.length > 0, '沒有任何稽核紀錄');
     const badRows = L.filter((r: any) => !r.event_type || !r.category || !r.title || r.metadata?.event_type !== r.event_type);
@@ -769,6 +788,533 @@ async function main() {
     info(`逾期超過 24 小時仍未處理的課堂：${(ovd ?? []).length} 筆`);
   });
 
+
+  // =============================================================== H. 0019 教室互補
+  console.log('\nH. 教室互補（0019）：1v1 偏好教室被佔 → 自動改排另一間');
+  let hd = 50; // 每個案例用獨立日期（50 天後起，皆 <90 天）
+  const nextSlot = (hour = 14) => { const d = hd++; return { ...slot(d, hour), d }; };
+  const altSlot = (sl: { d: number; hour: number }) => slot(sl.d, sl.hour + 2); // 同一天、較晚且不在優先時段的另一個時段
+  const stuA = () => mk(alan, 'H學員' + hd + Math.random().toString(36).slice(2, 5), 5);
+  const stuT = () => mk(tst, 'H學員' + hd + Math.random().toString(36).slice(2, 5), 5);
+  const stuD = () => mk(admin, 'H學員' + hd + Math.random().toString(36).slice(2, 5), 5);
+  const bookA = (sid: string, iso: string, room?: string, lt = '1v1') =>
+    alan.rpc('rpc_create_booking', { p_student_id: sid, p_starts_at: iso, p_lesson_type: lt, ...(room ? { p_room: room } : {}) });
+  const bookT = (sid: string, iso: string, room?: string, lt = '1v1') =>
+    tst.rpc('rpc_create_booking', { p_student_id: sid, p_starts_at: iso, p_lesson_type: lt, ...(room ? { p_room: room } : {}) });
+  const bookD = (sid: string, iso: string, room?: string, lt = '1v1') =>
+    admin.rpc('rpc_create_booking', { p_student_id: sid, p_starts_at: iso, p_lesson_type: lt, p_teacher_id: D.id, ...(room ? { p_room: room } : {}) });
+  const must = (r: { data: any; error: any }, what: string) => {
+    if (r.error) throw new Error(`${what} 應成功卻失敗：${r.error.message} [${r.error.details}]`);
+    return r.data as any;
+  };
+  const roomsAt = async (iso: string) =>
+    ((await active(svc.from('bookings').select('id,room,lesson_type,teacher_id').eq('starts_at', iso))).data ?? []) as any[];
+
+  await t('H1 同時段兩個 1v1：A 指定小→小；B 也指定小→自動改大教室（含提示）', async () => {
+    const sl = nextSlot();
+    const a = must(await bookA(await stuA(), sl.iso, 'small'), 'A');
+    eq(a.room, 'small', 'A 教室');
+    const b = must(await bookT(await stuT(), sl.iso, 'small'), 'B');
+    eq(b.room, 'large', 'B 教室');
+    assert(String(b.room_notice ?? '').includes('大教室'), `缺少改排提示：${b.room_notice}`);
+  });
+  await t('H2 大、小都被佔 → 第三個 1v1 被擋（SLOT_UNAVAILABLE、提示明確）', async () => {
+    const sl = nextSlot();
+    must(await bookA(await stuA(), sl.iso, 'small'), 'A');
+    must(await bookT(await stuT(), sl.iso, 'small'), 'B');
+    const sd = await stuD();
+    const r = await bookD(sd, sl.iso, 'small');
+    assert(r.error, '第三個 1v1 竟然成功');
+    eq(r.error!.details, 'SLOT_UNAVAILABLE', '錯誤代碼');
+    assert(String(r.error!.message).includes('教室'), `提示不明確：${r.error!.message}`);
+    eq((await roomsAt(sl.iso)).length, 2, '該時段有效課堂數');
+  });
+  await t('H3 預設（未指定教室）的老師 1v1 偏好小教室；admin 偏好大教室，被佔時互補', async () => {
+    const sl = nextSlot();
+    const a = must(await bookA(await stuA(), sl.iso), 'Alan 未指定');
+    eq(a.room, 'small', 'Alan 預設小教室');
+    const d = must(await bookD(await stuD(), sl.iso), 'Daisy 未指定');
+    eq(d.room, 'large', 'Daisy 預設大教室');
+  });
+
+  // H4 教室釋出後可再用
+  await t('H4a 一般取消（>24h）→ 教室釋出，下一筆可用回小教室', async () => {
+    const sl = nextSlot();
+    const a = must(await bookA(await stuA(), sl.iso, 'small'), 'A');
+    must(await bookT(await stuT(), sl.iso, 'small'), 'B(→大)');
+    must(await alan.rpc('rpc_cancel_booking', { p_booking_id: a.booking_id }), '取消 A');
+    const c = must(await bookD(await stuD(), sl.iso, 'small'), 'C');
+    eq(c.room, 'small', 'C 應回到小教室');
+  });
+  await t('H4b 遲取消（<24h）→ 教室釋出，下一筆可用回小教室', async () => {
+    const ms = Math.ceil((Date.now() + 20 * 3600000) / 600000) * 600000; // 約 20 小時後，10 分鐘對齊
+    const iso = new Date(ms).toISOString();
+    const a = must(await bookA(await stuA(), iso, 'small'), 'A');
+    must(await bookT(await stuT(), iso, 'small'), 'B(→大)');
+    const c = await alan.rpc('rpc_cancel_booking', { p_booking_id: a.booking_id });
+    eq(must(c, '遲取消 A').status, 'late_cancelled', '狀態');
+    const d = must(await bookD(await stuD(), iso, 'small'), 'C');
+    eq(d.room, 'small', 'C 應回到小教室');
+  });
+  await t('H4c 改期離開 → 教室釋出，下一筆可用回小教室', async () => {
+    const sl = nextSlot();
+    const a = must(await bookA(await stuA(), sl.iso, 'small'), 'A');
+    must(await bookT(await stuT(), sl.iso, 'small'), 'B(→大)');
+    must(await alan.rpc('rpc_update_booking', { p_booking_id: a.booking_id, p_starts_at: altSlot(sl).iso }), '改期 A');
+    const c = must(await bookD(await stuD(), sl.iso, 'small'), 'C');
+    eq(c.room, 'small', 'C 應回到小教室');
+  });
+
+  // H5 自動預排 / 固定時段 / 續排
+  await t('H5 固定時段（指定小教室）遇小教室被佔 → 預排互補改排大教室，不略過、不報衝突', async () => {
+    const sl = nextSlot(21); // 固定時段會每週重複，用獨立的時段避免與後面案例撞到
+    must(await bookT(await stuT(), sl.iso, 'small'), '佔用小教室');
+    const rl = { frequency: 'weekly', weekday: sl.weekday, start_hour: sl.hour, start_min: 0, lesson_type: '1v1', room: 'small', start_date: taipeiDate(sl.d).ymd };
+    const g = await mk(alan, 'H5預排', 2, undefined, { p_rules: [rl], p_schedule_mode: 'fixed' });
+    let at1 = (await roomsAt(sl.iso)).filter((x) => x.teacher_id === A.id);
+    if (!at1.length) {
+      const r = await ok<any>(alan, 'rpc_auto_schedule_student', { p_student_id: g, p_mode: 'restart' });
+      assert(r.status === 'OK', `預排回傳 ${JSON.stringify(r.conflicts?.slice(0, 3))}`);
+      at1 = (await roomsAt(sl.iso)).filter((x) => x.teacher_id === A.id);
+    }
+    eq(at1.length, 1, '該日預排堂數');
+    eq(at1[0].room, 'large', '預排教室');
+    // 續排（continue）再跑一次不應報錯、不應重複排同一時段
+    const c = await ok<any>(alan, 'rpc_auto_schedule_student', { p_student_id: g, p_mode: 'continue' });
+    assert(c && c.status, '續排無回傳');
+    eq((await roomsAt(sl.iso)).filter((x) => x.teacher_id === A.id).length, 1, '續排後該日堂數');
+  });
+
+  // H6 改期 / 改教室到對方已佔的教室
+  await t('H6a 改期到小教室被佔的時段 → 自動互補成大教室（回傳提示）', async () => {
+    const sl = nextSlot();
+    must(await bookT(await stuT(), sl.iso, 'small'), 'Test 佔小');
+    const a = must(await bookA(await stuA(), altSlot(sl).iso, 'small'), 'Alan 另一時段');
+    const u = must(await alan.rpc('rpc_update_booking', { p_booking_id: a.booking_id, p_starts_at: sl.iso, p_room: 'small' }), '改期');
+    eq(u.changed, true, 'changed');
+    assert(String(u.room_notice ?? '').includes('大教室'), `缺提示：${u.room_notice}`);
+    eq((await svc.from('bookings').select('room').eq('id', a.booking_id).single()).data!.room, 'large', '教室');
+  });
+  await t('H6b 兩間都被佔 → 改期被擋（SLOT_UNAVAILABLE），原課堂不變', async () => {
+    const sl = nextSlot();
+    must(await bookT(await stuT(), sl.iso, 'small'), 'Test 佔小');
+    must(await bookA(await stuA(), sl.iso, 'small'), 'Alan(→大)');
+    const d = must(await bookD(await stuD(), altSlot(sl).iso, 'small'), 'Daisy 另一時段');
+    const r = await admin.rpc('rpc_update_booking', { p_booking_id: d.booking_id, p_starts_at: sl.iso, p_room: 'small' });
+    assert(r.error, '改期竟然成功');
+    eq(r.error!.details, 'SLOT_UNAVAILABLE', '錯誤代碼');
+    eq((await svc.from('bookings').select('starts_at').eq('id', d.booking_id).single()).data!.starts_at.slice(0, 16), new Date(altSlot(sl).iso).toISOString().slice(0, 16), '原時間');
+  });
+  await t('H6c 同時段改教室（大→小）但小教室被佔 → 系統導回大教室，changed=false、不報錯', async () => {
+    const sl = nextSlot();
+    must(await bookT(await stuT(), sl.iso, 'small'), 'Test 佔小');
+    const a = must(await bookA(await stuA(), sl.iso, 'small'), 'Alan(→大)');
+    const u = must(await alan.rpc('rpc_update_booking', { p_booking_id: a.booking_id, p_room: 'small' }), '改教室');
+    eq(u.changed, false, 'changed');
+    eq((await svc.from('bookings').select('room').eq('id', a.booking_id).single()).data!.room, 'large', '教室');
+  });
+
+  // H7 前後端一致性：同一組輸入比對資料庫 RPC 與前端 resolveRoomAssignment
+  type Seed = { room: 'large' | 'small'; lt: '1v1' | '1v2'; who: 'D' | 'T' };
+  const scenarios: { name: string; seed: Seed[]; lt: '1v1' | '1v2'; room: 'large' | 'small' }[] = [
+    { name: '空 / 1v1 指定小', seed: [], lt: '1v1', room: 'small' },
+    { name: '空 / 1v1 指定大', seed: [], lt: '1v1', room: 'large' },
+    { name: '小被佔 / 1v1 指定小', seed: [{ room: 'small', lt: '1v1', who: 'T' }], lt: '1v1', room: 'small' },
+    { name: '大被佔 / 1v1 指定大', seed: [{ room: 'large', lt: '1v1', who: 'T' }], lt: '1v1', room: 'large' },
+    { name: '大被佔 / 1v1 指定小（小空）', seed: [{ room: 'large', lt: '1v1', who: 'T' }], lt: '1v1', room: 'small' },
+    { name: '大小皆被佔 / 1v1 指定小', seed: [{ room: 'small', lt: '1v1', who: 'T' }, { room: 'large', lt: '1v1', who: 'D' }], lt: '1v1', room: 'small' },
+    { name: '大小皆被佔 / 1v1 指定大', seed: [{ room: 'small', lt: '1v1', who: 'T' }, { room: 'large', lt: '1v1', who: 'D' }], lt: '1v1', room: 'large' },
+    { name: '空 / 1v2 指定小', seed: [], lt: '1v2', room: 'small' },
+    { name: '大被 1v1 佔、小空 / 1v2 → 讓位', seed: [{ room: 'large', lt: '1v1', who: 'T' }], lt: '1v2', room: 'large' },
+    { name: '大被 1v1 佔、小空 / 1v2 指定小 → 讓位', seed: [{ room: 'large', lt: '1v1', who: 'T' }], lt: '1v2', room: 'small' },
+    { name: '大、小皆被 1v1 佔 / 1v2 → 擋', seed: [{ room: 'large', lt: '1v1', who: 'T' }, { room: 'small', lt: '1v1', who: 'D' }], lt: '1v2', room: 'large' },
+    { name: '大被 1v2 佔 / 1v2 → 擋', seed: [{ room: 'large', lt: '1v2', who: 'T' }], lt: '1v2', room: 'large' },
+    { name: '大被 1v2 佔 / 1v1 指定小 → 小', seed: [{ room: 'large', lt: '1v2', who: 'T' }], lt: '1v1', room: 'small' },
+    { name: '大被 1v2 佔 / 1v1 指定大 → 小', seed: [{ room: 'large', lt: '1v2', who: 'T' }], lt: '1v1', room: 'large' },
+    { name: '大被 1v2 + 小被 1v1 佔 / 1v1 → 擋', seed: [{ room: 'large', lt: '1v2', who: 'T' }, { room: 'small', lt: '1v1', who: 'D' }], lt: '1v1', room: 'large' },
+  ];
+  for (const sc of scenarios) {
+    await t(`H7 一致性：${sc.name}`, async () => {
+      const sl = nextSlot();
+      const date = taipeiDate(sl.d).ymd;
+      const items: BookingItem[] = [];
+      const seeded: string[] = [];
+      for (const [i, sd] of sc.seed.entries()) {
+        const sid = await (sd.who === 'T' ? stuT() : stuD());
+        const tch = sd.who === 'T' ? T.id : D.id;
+        const ins = await svc.from('bookings').insert({ student_id: sid, teacher_id: tch, room: sd.room, lesson_type: sd.lt, starts_at: sl.iso }).select('id').single();
+        if (ins.error) throw new Error(`佈置失敗：${ins.error.message}`);
+        seeded.push(ins.data!.id);
+        items.push({ id: ins.data!.id, date, startHour: sl.hour, startMin: 0, durationMins: 50, teacherId: tch, studentName: `s${i}`, studentId: sid,
+          roomType: sd.room, lessonType: sd.lt, status: 'confirmed', signed: false } as BookingItem);
+      }
+      const fe = resolveRoomAssignment({ dateStr: date, startHour: sl.hour, startMin: 0, lessonType: sc.lt, requestedRoom: sc.room, existingBookings: items });
+      const feFail = !!(fe.roomFull || fe.blocked);
+      const feSwaps = fe.autoSwaps?.length ?? 0;
+      const sid = await stuA();
+      const r = await bookA(sid, sl.iso, sc.room, sc.lt);
+      const dbFail = !!r.error;
+      if (dbFail) eq(r.error!.details, 'SLOT_UNAVAILABLE', 'DB 錯誤代碼');
+      eq(dbFail, feFail, `擋與否不一致（DB=${dbFail ? '擋' : '成立'}，前端=${feFail ? '擋' : '成立'}）`);
+      if (!dbFail) {
+        eq(r.data.room, fe.roomType, `教室不一致（DB=${r.data.room}，前端=${fe.roomType}）`);
+        const { data: after } = await svc.from('bookings').select('id,room').in('id', seeded);
+        const dbSwaps = (after ?? []).filter((x: any) => x.room === 'small').length - sc.seed.filter((x) => x.room === 'small').length;
+        eq(dbSwaps, feSwaps, '讓位堂數不一致');
+        eq(!!r.data.room_notice, !!fe.notice, `有無提示不一致（DB=${r.data.room_notice}，前端=${fe.notice}）`);
+      }
+    });
+  }
+
+  // H8 併發
+  await t('H8a 兩位老師同一瞬間搶最後一間教室 → 只能一個成功，不會兩堂同教室', async () => {
+    for (let k = 0; k < 3; k++) {
+      const sl = nextSlot();
+      must(await bookA(await stuA(), sl.iso, 'small'), 'Alan 先佔小教室');
+      const [s1_, s2_] = [await stuT(), await stuD()];
+      const [rt, rd] = await Promise.all([bookT(s1_, sl.iso, 'large'), bookD(s2_, sl.iso, 'large')]);
+      const okN = [rt, rd].filter((x) => !x.error).length;
+      eq(okN, 1, `第 ${k + 1} 輪成功數`);
+      const L = await roomsAt(sl.iso);
+      eq(L.length, 2, '有效課堂數');
+      assert(new Set(L.map((x) => x.room)).size === 2, '兩堂同教室');
+    }
+  });
+  await t('H8b 三位老師同時搶同一時段（皆指定小教室）→ 最多兩堂，教室不同', async () => {
+    for (let k = 0; k < 3; k++) {
+      const sl = nextSlot();
+      const [a, b, c] = [await stuA(), await stuT(), await stuD()];
+      const rs = await Promise.all([bookA(a, sl.iso, 'small'), bookT(b, sl.iso, 'small'), bookD(c, sl.iso, 'small')]);
+      const okN = rs.filter((x) => !x.error).length;
+      eq(okN, 2, `第 ${k + 1} 輪成功數`);
+      const L = await roomsAt(sl.iso);
+      assert(new Set(L.map((x) => x.room)).size === L.length, '同教室重複');
+    }
+  });
+
+  // =============================================================== I. 第 4 層：0018 / 邀請中老師 / 時間邊界 / 權限回歸
+  console.log('\nI. 第 4 層補洞（B 0018 / C 時間邊界 / G 權限回歸）');
+  const notifsFor = async (sid: string, recipient: string) =>
+    ((await svc.from('notifications').select('severity,title,metadata').eq('recipient_id', recipient).eq('metadata->>student_id', sid)).data ?? []) as any[];
+  const isEdit = (n: any) => n.metadata?.event_type === 'admin_edit_notice';
+  const isChange = (n: any) => String(n.title).startsWith('更換負責老師');
+
+  // ---- B：0018
+  const bs = await mk(alan, 'B通知學員', 5);
+  await t('B1/B2 管理員一次改多欄位（沒換老師）→ 負責老師只收到 1 則黃色合併通知', async () => {
+    const before = (await notifsFor(bs, A.id)).filter(isEdit).length;
+    await ok(admin, 'rpc_update_student', { p_student_id: bs, p_patch: { notes: 'B 備註', phone: '0900000000' } });
+    const L = (await notifsFor(bs, A.id)).filter(isEdit);
+    eq(L.length - before, 1, '新增的 admin_edit_notice 數');
+    assert(L.every((n) => n.severity === 'yellow'), '不是黃色');
+  });
+  await t('B1 管理員換老師 → 新老師只有 1 則換老師通知、無黃色編輯通知；舊老師無新增黃色通知', async () => {
+    await ok(alan, 'rpc_create_booking', { p_student_id: bs, p_starts_at: slot(55, 22).iso, p_lesson_type: '1v1' });
+    const oldBefore = (await notifsFor(bs, A.id)).filter(isEdit).length;
+    await ok(admin, 'rpc_change_student_teacher', { p_student_id: bs, p_to_teacher: T.id });
+    const nw = await notifsFor(bs, T.id), od = await notifsFor(bs, A.id);
+    eq(nw.filter(isChange).length, 1, '新老師換老師通知數');
+    eq(nw.filter(isEdit).length, 0, '新老師黃色編輯通知數');
+    eq(od.filter(isChange).length, 1, '舊老師換老師通知數');
+    eq(od.filter(isEdit).length - oldBefore, 0, '舊老師因換老師多收的黃色通知');
+    await ok(admin, 'rpc_change_student_teacher', { p_student_id: bs, p_to_teacher: A.id });
+  });
+
+  // ---- B3/B4：邀請中老師（建立不寄信的 auth 使用者，模擬 /api/auth/bind 啟用）
+  {
+    const tmpEmail = `e2e-invited-${Date.now()}@example.invalid`;
+    const tmpPw = 'E2e-' + Math.random().toString(36).slice(2) + 'Aa1!';
+    const au = await svc.auth.admin.createUser({ email: tmpEmail, password: tmpPw, email_confirm: true });
+    if (au.error) throw new Error(`建立暫時 auth 使用者失敗：${au.error.message}`);
+    const ins = await svc.from('teachers').insert({ name: PREFIX + '邀請老師', email: tmpEmail, role: 'teacher', color_id: 'sky', status: 'invited', auth_user_id: au.data.user!.id }).select('id').single();
+    if (ins.error) { await svc.auth.admin.deleteUser(au.data.user!.id); throw new Error(`建立暫時老師失敗：${ins.error.message}`); }
+    const IT = ins.data!.id as string;
+    const bi = await mk(alan, 'B邀請學員', 5);
+    let invBooking = '';
+    await t('B3 學員換給邀請中老師：課堂轉移成功', async () => {
+      invBooking = (await ok<any>(alan, 'rpc_create_booking', { p_student_id: bi, p_starts_at: slot(56, 22).iso, p_lesson_type: '1v1' })).booking_id;
+      const r = await ok<any>(admin, 'rpc_change_student_teacher', { p_student_id: bi, p_to_teacher: IT });
+      assert(r.moved >= 1, `moved=${r.moved}`);
+      eq((await svc.from('bookings').select('teacher_id').eq('id', invBooking).single()).data!.teacher_id, IT, '課堂老師');
+    });
+    await t('B3 邀請中老師啟用後登入：看得到學員、課堂、通知（RLS 正常）', async () => {
+      await svc.from('teachers').update({ status: 'active' }).eq('id', IT); // 等同 /api/auth/bind 在首次設定密碼後的動作
+      const me = await login(tmpEmail, tmpPw);
+      const st = await me.from('students').select('id').eq('id', bi);
+      eq((st.data ?? []).length, 1, '看得到的學員數');
+      const bk = await me.from('bookings').select('id').eq('id', invBooking);
+      eq((bk.data ?? []).length, 1, '看得到的課堂數');
+      const nt = await me.from('notifications').select('id,title').eq('metadata->>student_id', bi);
+      assert((nt.data ?? []).some((n: any) => String(n.title).startsWith('更換負責老師')), '沒收到換老師通知');
+      const other = await me.from('students').select('id').eq('id', s1);
+      eq((other.data ?? []).length, 0, '不該看到他人學員');
+    });
+    await t('B4 邀請中老師被封存後，其名下學員與未來課堂的處理（記錄行為）', async () => {
+      await svc.from('teachers').update({ status: 'invited' }).eq('id', IT);
+      await ok(admin, 'rpc_update_teacher', { p_teacher_id: IT, p_patch: { status: 'archived' } });
+      const s = (await svc.from('students').select('assigned_teacher_id').eq('id', bi).single()).data!;
+      const b = (await svc.from('bookings').select('teacher_id,status').eq('id', invBooking).single()).data!;
+      info(`B4 封存老師後：學員仍歸屬該老師=${s.assigned_teacher_id === IT}；未來課堂仍屬該老師=${b.teacher_id === IT}（${b.status}）`);
+    });
+    // 還原並清除暫時老師
+    await svc.from('bookings').update({ status: 'cancelled', cancelled_at: new Date().toISOString() }).eq('id', invBooking);
+    await svc.from('students').update({ assigned_teacher_id: A.id }).eq('id', bi);
+    await svc.from('bookings').update({ teacher_id: A.id }).eq('id', invBooking);
+    await svc.from('notifications').delete().eq('recipient_id', IT);
+    const del = await svc.from('teachers').delete().eq('id', IT);
+    if (del.error) info(`暫時老師無法刪除（${del.error.message}）；已封存，請手動處理「${PREFIX}邀請老師」`);
+    await svc.auth.admin.deleteUser(au.data.user!.id);
+  }
+
+  // ---- C：時間邊界
+  await t('C1 隔週規則（L 區學員）跨年：台北時間整點不變、相鄰間隔剛好 14 天', async () => {
+    const { data } = await active(svc.from('bookings').select('starts_at').eq('student_id', sl).order('starts_at'));
+    const L = (data ?? []).map((b: any) => taipeiParts(b.starts_at));
+    assert(L.length >= 3, `只有 ${L.length} 堂`);
+    for (const p of L) eq(p.hour, L[0].hour, '台北時間小時');
+    for (let i = 1; i < L.length; i++) {
+      const d = (Date.UTC(...(L[i].ymd as [number, number, number])) - Date.UTC(...(L[i - 1].ymd as [number, number, number]))) / 86400000;
+      eq(d, 14, `第 ${i} 與 ${i + 1} 堂日期差`);
+    }
+    info(`C1 隔週堂次：${L.map((p: { ymd: number[] }) => [p.ymd[0], p.ymd[1] + 1, p.ymd[2]].join('-')).join('、')}${new Set(L.map((p: { ymd: number[] }) => p.ymd[0])).size > 1 ? '（跨年）' : '（未跨年）'}`);
+  });
+  const cs = await mk(alan, 'C邊界學員', 12);
+  const ct = await mk(tst, 'C邊界學員T', 12);
+  const lateIn = async (c: C, who: string, sid: string, deltaMs: number, room: string) => {
+    const iso = new Date(Date.now() + deltaMs).toISOString();
+    const r = await svc.from('bookings').insert({ student_id: sid, teacher_id: who, room, lesson_type: '1v1', starts_at: iso }).select('id').single();
+    if (r.error) throw new Error(`佈置失敗：${r.error.message}`);
+    return r.data!.id as string;
+  };
+  await t('C2 取消邊界：開課前 24h+15s → cancelled；24h−15s → late_cancelled', async () => {
+    const b1_ = await lateIn(alan, A.id, cs, 24 * 3600000 + 15000, 'large');
+    eq((await ok<any>(alan, 'rpc_cancel_booking', { p_booking_id: b1_ })).status, 'cancelled', '24h+15s');
+    const b2_ = await lateIn(alan, A.id, cs, 24 * 3600000 - 15000, 'large');
+    eq((await ok<any>(alan, 'rpc_cancel_booking', { p_booking_id: b2_ })).status, 'late_cancelled', '24h−15s');
+  });
+  await t('C2 簽到邊界：開課前 1h+20s → TOO_EARLY；1h−20s → 可簽', async () => {
+    const e1 = await lateIn(tst, T.id, ct, 3600000 + 20000, 'large');
+    await bad(tst, 'rpc_sign_booking', { p_booking_id: e1, p_signature_path: 'e2e/b.png' }, 'TOO_EARLY');
+    await svc.from('bookings').update({ status: 'cancelled', cancelled_at: new Date().toISOString() }).eq('id', e1);
+    const e2 = await lateIn(tst, T.id, ct, 3600000 - 20000, 'large');
+    eq((await ok<any>(tst, 'rpc_sign_booking', { p_booking_id: e2, p_signature_path: 'e2e/b.png' })).status, 'signed', '1h−20s');
+  });
+  await t('C2 補簽邊界：結束後 1h+20s → makeup_signed；結束後 1h−20s → signed', async () => {
+    // 課長 50 分：結束 = 開始 + 50 分
+    const m1 = await lateIn(tst, T.id, ct, -(110 * 60000 + 20000), 'large');
+    eq((await ok<any>(tst, 'rpc_sign_booking', { p_booking_id: m1, p_signature_path: 'e2e/b.png' })).status, 'makeup_signed', '結束後 1h+20s');
+    const m2 = await lateIn(alan, A.id, cs, -(110 * 60000 - 20000), 'small');
+    eq((await ok<any>(alan, 'rpc_sign_booking', { p_booking_id: m2, p_signature_path: 'e2e/b.png' })).status, 'signed', '結束後 1h−20s');
+  });
+  await t('C3 90 天邊界：今天 +90 天可預約、+91 天 TOO_FAR', async () => {
+    const s90 = slot(90, 22), s91 = slot(91, 22);
+    await ok(alan, 'rpc_create_booking', { p_student_id: cs, p_starts_at: s90.iso, p_lesson_type: '1v1' });
+    await bad(alan, 'rpc_create_booking', { p_student_id: cs, p_starts_at: s91.iso, p_lesson_type: '1v1' }, 'TOO_FAR');
+  });
+  await t('C3 14 天邊界：他人優先時段 13 天直接成立、14 天送審', async () => {
+    if (!foreign.length) { info('C3 無他人優先時段，略過 14 天邊界'); return; }
+    const s13 = await mk(alan, 'C13', 3), s14 = await mk(alan, 'C14', 3);
+    const r13 = await bookForeign(s13, 13, 13), r14 = await bookForeign(s14, 14, 14);
+    if (!r13.data || !r14.data) { info(`C3 14 天邊界：找不到剛好 13 / 14 天的他人優先時段（13=${r13.data ? '有' : '無'}，14=${r14.data ? '有' : '無'}）`); return; }
+    eq(r13.data.status, 'confirmed', '13 天');
+    eq(r14.data.status, 'special_pending', '14 天');
+  });
+  await t('C4 台北時區：23:30 / 00:30 的課堂在月底、跨年歸屬到正確日期（資料庫 → splitTimestamp）', async () => {
+    const cases: [string, string][] = [
+      ['2026-12-31T23:30:00+08:00', '2026-12-31 23:30'], ['2027-01-01T00:30:00+08:00', '2027-01-01 00:30'],
+      ['2026-12-31T00:10:00+08:00', '2026-12-31 00:10'], ['2027-02-28T23:50:00+08:00', '2027-02-28 23:50'],
+    ];
+    for (const [iso, want] of cases) {
+      const p = splitTimestamp(new Date(iso).toISOString());
+      eq(`${p.date} ${pad(p.hour)}:${pad(p.min)}`, want, `splitTimestamp(${iso})`);
+    }
+    // 真實寫入 + 讀回 masked view：23:40 台北 = 前一天 15:40 UTC
+    const day = taipeiDate(70).ymd;
+    const iso = `${day}T23:40:00+08:00`;
+    const bk = await ok<any>(alan, 'rpc_create_booking', { p_student_id: cs, p_starts_at: iso, p_lesson_type: '1v1' });
+    const row = (await alan.from('calendar_bookings_masked').select('starts_at').eq('id', bk.booking_id).single()).data!;
+    const p = splitTimestamp(row.starts_at);
+    eq(`${p.date} ${pad(p.hour)}:${pad(p.min)}`, `${day} 23:40`, '讀回台北日期時間');
+  });
+
+  // ---- G：權限回歸
+  const sigs = new Map<string, { name: string; args: { n: string; type: string }[] }>();
+  for (const f of readdirSync(resolve(process.cwd(), 'supabase/migrations')).sort()) {
+    const sql = readFileSync(resolve(process.cwd(), 'supabase/migrations', f), 'utf-8');
+    const re = /create\s+(?:or\s+replace\s+)?function\s+public\.(\w+)\s*\(/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(sql))) {
+      let i = re.lastIndex, depth = 1, cur = '', quote = '';
+      const parts: string[] = [];
+      for (; i < sql.length && depth > 0; i++) {
+        const ch = sql[i];
+        if (quote) { cur += ch; if (ch === quote) quote = ''; continue; }
+        if (ch === "'") { quote = ch; cur += ch; continue; }
+        if (ch === '(') depth++;
+        if (ch === ')') { depth--; if (depth === 0) break; }
+        if (ch === ',' && depth === 1) { parts.push(cur); cur = ''; continue; }
+        cur += ch;
+      }
+      parts.push(cur);
+      const rest = sql.slice(i + 1, i + 120).toLowerCase();
+      if (/^\s*returns\s+trigger/.test(rest)) continue;
+      const args = parts.map((p: string) => p.trim()).filter(Boolean).filter((p: string) => !/^out\s/i.test(p)).map((p: string) => {
+        const mm = /^(?:in\s+)?(\w+)\s+([\w\[\]]+(?:\s+with\s+time\s+zone)?)/i.exec(p);
+        return mm ? { n: mm[1], type: mm[2].toLowerCase() } : null;
+      }).filter(Boolean) as { n: string; type: string }[];
+      sigs.set(m[1], { name: m[1], args });
+    }
+  }
+  const dummy = (type: string): unknown => {
+    if (type.endsWith('[]')) return [];
+    if (type === 'uuid') return '00000000-0000-0000-0000-000000000000';
+    if (type === 'text' || type === 'varchar') return 'x';
+    if (['int', 'integer', 'numeric', 'bigint', 'smallint'].includes(type)) return 0;
+    if (type === 'boolean') return false;
+    if (type === 'jsonb' || type === 'json') return {};
+    if (type === 'date') return '2030-01-01';
+    if (type.startsWith('timestamp')) return new Date().toISOString();
+    return null;
+  };
+  const argsOf = (s: { args: { n: string; type: string }[] }) => Object.fromEntries(s.args.map((a) => [a.n, dummy(a.type)]));
+  await t('G1 一般老師直接呼叫底線開頭的內部函式 → 全部被拒', async () => {
+    const internal = [...sigs.values()].filter((s) => s.name.startsWith('_'));
+    assert(internal.length >= 5, `只解析到 ${internal.length} 個內部函式，解析可能失敗`);
+    const leaked: string[] = [];
+    for (const s of internal) {
+      const r = await alan.rpc(s.name, argsOf(s));
+      if (!r.error) leaked.push(s.name);
+    }
+    assert(!leaked.length, `老師可呼叫：${leaked.join('、')}`);
+    info(`G1 已檢查 ${internal.length} 個內部函式（含 _plan_slot）`);
+  });
+  await t('G2 匿名（未登入）呼叫任何 rpc_* → 全部被拒', async () => {
+    const anon: C = createClient(URL, ANON, { auth: { persistSession: false } });
+    const pub = [...sigs.values()].filter((s) => s.name.startsWith('rpc_'));
+    assert(pub.length >= 20, `只解析到 ${pub.length} 個 rpc，解析可能失敗`);
+    const leaked: string[] = [], notFound: string[] = [];
+    for (const s of pub) {
+      const r = await anon.rpc(s.name, argsOf(s));
+      if (!r.error) leaked.push(s.name);
+      else if (r.error.code === 'PGRST202') notFound.push(s.name);
+    }
+    assert(!leaked.length, `匿名可呼叫：${leaked.join('、')}`);
+    info(`G2 已檢查 ${pub.length} 個 rpc_*${notFound.length ? `；${notFound.length} 個因簽章解析不符而回 PGRST202（${notFound.join('、')}）` : ''}`);
+  });
+  await t('G3 其他老師透過 calendar_bookings_masked：姓名遮蔽、學員 / 備註欄位為空；查他人學員表為空', async () => {
+    const bk = await ok<any>(alan, 'rpc_create_booking', { p_student_id: cs, p_starts_at: slot(72, 22).iso, p_lesson_type: '1v1' });
+    await ok(alan, 'rpc_update_booking_notes', { p_booking_id: bk.booking_id, p_notes: '機密備註' });
+    const mine = (await alan.from('calendar_bookings_masked').select('student_name,student_id,notes,is_masked').eq('id', bk.booking_id).single()).data!;
+    assert(!mine.is_masked && mine.student_name.startsWith(PREFIX) && mine.notes === '機密備註', '任課老師應看到完整資料');
+    const o = (await tst.from('calendar_bookings_masked').select('student_name,student_id,notes,rescheduled_info,is_masked').eq('id', bk.booking_id).single()).data!;
+    eq(o.is_masked, true, 'is_masked'); eq(o.student_name, '已預約', '姓名'); eq(o.student_id, null, 'student_id'); eq(o.notes, null, 'notes');
+    eq(((await tst.from('students').select('id').eq('id', cs)).data ?? []).length, 0, '直接查他人學員');
+  });
+
+  // =============================================================== J. 第 5 輪補洞（§4.3 / 4.4 / 4.5）
+  console.log('\nJ. 第 5 輪補洞（讓位通知 / 管理員互補教室 / 0 堂與透支續排）');
+  let jd = 74;
+  const jSlot = () => slot(jd++, 18);
+  const auditFor = async (bookingId: string) =>
+    ((await svc.from('audit_log').select('*').or(`booking_id.eq.${bookingId},metadata->>booking_id.eq.${bookingId}`)).data ?? []) as any[];
+  const notifsOfBooking = async (bookingId: string, recipient: string) =>
+    ((await svc.from('notifications').select('severity,category,title,body').eq('recipient_id', recipient).eq('booking_id', bookingId)).data ?? []) as any[];
+
+  await t('J1 (§4.3) 1v2 讓位：被移出大教室的 1v1 → 任課老師收到黃色「自動改室」通知', async () => {
+    const sl = jSlot();
+    const a = must(await bookA(await mk(alan, 'J讓位學員', 5), sl.iso, 'large'), 'A 1v1 大教室');
+    eq(a.room, 'large', 'A 教室');
+    const y = must(await bookT(await mk(tst, 'J雙人學員', 5), sl.iso, 'large', '1v2'), 'T 1v2');
+    assert((y.swapped_booking_ids ?? []).includes(a.booking_id), `讓位清單未含 A：${JSON.stringify(y.swapped_booking_ids)}`);
+    eq((await svc.from('bookings').select('room').eq('id', a.booking_id).single()).data!.room, 'small', 'A 被移至小教室');
+    const n = await notifsOfBooking(a.booking_id, A.id);
+    const sw = n.filter((x) => x.category === '自動改室');
+    eq(sw.length, 1, 'Alan 的「自動改室」通知數');
+    eq(sw[0].severity, 'yellow', '通知顏色');
+    assert(String(sw[0].body).includes('小教室') && String(sw[0].body).includes(T.name), `通知內容不完整：${sw[0].body}`);
+    const au = await auditFor(a.booking_id);
+    info(`J1 被移課堂的稽核紀錄：${au.map((x) => x.event_type).join('、') || '（無）'}`);
+    assert(au.some((x) => /room|swap|move/i.test(String(x.event_type))), '被讓位移課的課堂沒有「改室」類稽核紀錄（目前只有 booking.create 等）');
+  });
+
+  await t('J2 (§4.4) 管理員代老師改期到「小教室已被佔」的時段 → 自動落大教室，任課老師通知寫明原因', async () => {
+    const sl = jSlot(), sl2 = jSlot();
+    must(await bookT(await mk(tst, 'J佔小教室', 5), sl2.iso, 'small'), 'T 佔小教室');
+    const sid = await mk(alan, 'J被改期學員', 5);
+    const a = must(await bookA(sid, sl.iso, 'small'), 'A 小教室');
+    const before = (await svc.from('notifications').select('id').eq('recipient_id', A.id).eq('booking_id', a.booking_id)).data!.length;
+    const r = await admin.rpc('rpc_update_booking', { p_booking_id: a.booking_id, p_starts_at: sl2.iso });
+    assert(!r.error, `管理員改期失敗：${r.error?.message}`);
+    eq((await svc.from('bookings').select('room').eq('id', a.booking_id).single()).data!.room, 'large', '改期後教室');
+    const n = (await notifsOfBooking(a.booking_id, A.id));
+    assert(n.length > before, '管理員改期後 Alan 沒有收到新通知');
+    info(`J2 改期通知文字：${n.map((x) => `[${x.severity}/${x.category}] ${x.title} ／ ${String(x.body).replace(/\n/g, ' ')}`).join(' || ')}`);
+    assert(n.some((x) => String(x.body ?? '').includes('大教室') || String(x.title).includes('大教室') || /\[\[large\]\]/.test(x.title)), '通知沒有交代改落在大教室');
+  });
+
+  await t('J3 (§4.4) 管理員取消互補教室（大教室）的 1v1 → 任課老師有通知', async () => {
+    const sl = jSlot();
+    must(await bookT(await mk(tst, 'J先佔小', 5), sl.iso, 'small'), 'T');
+    const a = must(await bookA(await mk(alan, 'J被取消學員', 5), sl.iso, 'small'), 'A（自動大教室）');
+    eq(a.room, 'large', 'A 教室');
+    const r = await admin.rpc('rpc_cancel_booking', { p_booking_id: a.booking_id });
+    assert(!r.error, `管理員取消失敗：${r.error?.message}`);
+    const n = await notifsOfBooking(a.booking_id, A.id);
+    info(`J3 取消通知：${n.map((x) => `[${x.severity}/${x.category}] ${x.title}`).join(' || ')}`);
+    assert(n.some((x) => /取消/.test(String(x.category) + String(x.title))), 'Alan 沒收到取消通知');
+  });
+
+  await t('J4 (§4.5) 堂數為 0 的學員：自動預排不建立任何課堂（不報 500）；續排同樣為 0', async () => {
+    const sl = jSlot();
+    const rl = { frequency: 'weekly', weekday: sl.weekday, start_hour: sl.hour, start_min: 0, lesson_type: '1v1', room: 'small', start_date: taipeiDate(jd).ymd };
+    const z = await mk(alan, 'J零堂', 0, undefined, { p_rules: [rl], p_schedule_mode: 'fixed' });
+    for (const mode of ['restart', 'continue']) {
+      const r = await alan.rpc('rpc_auto_schedule_student', { p_student_id: z, p_mode: mode });
+      if (r.error) info(`J4 ${mode}：被拒 ${r.error.code}/${r.error.details}/${r.error.message}`);
+      else info(`J4 ${mode}：${JSON.stringify({ status: r.data.status, created: r.data.created, shortfall: r.data.shortfall })}`);
+      assert(!r.error || r.error.details === 'QUOTA_EXCEEDED' || r.error.details === 'NO_CREDITS' || r.error.code !== 'XX000', `非預期錯誤 ${r.error?.message}`);
+    }
+    eq(((await active(svc.from('bookings').select('id').eq('student_id', z))).data ?? []).length, 0, '0 堂學員不應被排入課堂');
+  });
+
+  await t('J5 (§4.5) 透支學員（堂數為負）：續排 / 重排不會多排', async () => {
+    const sl = jSlot();
+    const rl = { frequency: 'weekly', weekday: sl.weekday, start_hour: sl.hour, start_min: 0, lesson_type: '1v1', room: 'small', start_date: taipeiDate(jd).ymd };
+    const o = await mk(alan, 'J透支', 2, undefined, { p_rules: [rl], p_schedule_mode: 'fixed' });
+    await ok(admin, 'rpc_adjust_credits', { p_student_id: o, p_delta: -4, p_note: 'e2e 透支' });
+    eq(await credits(o), -2, '透支後堂數');
+    for (const mode of ['restart', 'continue']) {
+      const r = await alan.rpc('rpc_auto_schedule_student', { p_student_id: o, p_mode: mode });
+      info(`J5 ${mode}：${r.error ? '被拒 ' + r.error.details : JSON.stringify({ created: r.data.created, shortfall: r.data.shortfall })}`);
+    }
+    eq(((await active(svc.from('bookings').select('id').eq('student_id', o))).data ?? []).length, 0, '透支學員不應被排入課堂');
+  });
+
+  await t('J6 (§4.1) 優先時段 14 天邊界（暫時新增 2 格並還原）：第 13 天直接成立、第 14 天待審、管理員第 14 天不受限', async () => {
+    const orig = await readPrio();
+    const bf = join(tmpdir(), 'e2e-priority-backup-j6.json');
+    writeFileSync(bf, JSON.stringify(orig));
+    try {
+      const d13 = taipeiDate(13), d14 = taipeiDate(14), h = 21;
+      const taken = (wd: number) => orig.filter((o) => o.weekday === wd && o.hour === h).length;
+      assert(taken(d13.weekday) === 0 && taken(d14.weekday) === 0, `weekday ${d13.weekday}/${d14.weekday} ${h}:00 已有他人優先時段，換個小時`);
+      const adds = [d13, d14].map((d) => ({ weekday: d.weekday, hour: h, room: 'any', teacher_id: T.id }));
+      await ok(admin, 'rpc_update_priority_slots', { p_slots: [...orig, ...adds] });
+      const s13 = await mk(alan, 'J13天', 3), s14 = await mk(alan, 'J14天', 3), sA = await mk(admin, 'J14管理員', 3, D.id);
+      const r13 = await ok<any>(alan, 'rpc_create_booking', { p_student_id: s13, p_starts_at: at(13, h), p_lesson_type: '1v1' });
+      eq(r13.status, 'confirmed', '第 13 天狀態');
+      const r14 = await ok<any>(alan, 'rpc_create_booking', { p_student_id: s14, p_starts_at: at(14, h), p_lesson_type: '1v1' });
+      eq(r14.status, 'special_pending', '第 14 天狀態');
+      assert(r14.review_request_id, '第 14 天應建立審核單');
+      const ra = await ok<any>(admin, 'rpc_create_booking', { p_student_id: sA, p_starts_at: at(14, h), p_lesson_type: '1v1', p_teacher_id: D.id, p_room: 'small' });
+      eq(ra.status, 'confirmed', '管理員第 14 天狀態');
+    } finally {
+      await admin.rpc('rpc_update_priority_slots', { p_slots: orig });
+      unlinkSync(bf);
+    }
+    eq(norm(await readPrio()), norm(orig), '優先時段應與測試前完全相同');
+  });
+
   // =============================================================== Z. 帳本不變式
   console.log('\nZ. 全域不變式');
   await t('所有測試學員：students.credits == 帳本全部 delta 加總（撤銷以 +1 抵銷，不看 voided）', async () => {
@@ -782,8 +1328,9 @@ async function main() {
     assert(!bad_.length, bad_.join('；'));
   });
   await t('測試學員的有效預約之間：同老師 / 同教室 / 同學員無重疊', async () => {
-    const { data: ss } = await svc.from('students').select('id').like('name', `${PREFIX}%`);
-    const { data } = await active(svc.from('bookings').select('teacher_id,student_id,room,starts_at,duration_mins').in('student_id', (ss ?? []).map((s: any) => s.id)));
+    const { data: ss } = await svc.from('students').select('id').like('name', `${PREFIX}%`).gte('created_at', RUN_START);
+    const { data, error: oe } = await active(svc.from('bookings').select('teacher_id,student_id,room,starts_at,duration_mins').in('student_id', (ss ?? []).map((s: any) => s.id)));
+    assert(!oe, `查詢失敗：${oe?.message}`);
     const L = data ?? [];
     for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
       const a = L[i], b = L[j];
