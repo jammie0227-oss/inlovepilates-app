@@ -89,6 +89,13 @@ const at = (offsetDays: number, hour: number, min = 0) =>
 // ---------------------------------------------------------------- cleanup
 // credit_ledger 為 append-only（刻意設計，無法刪除），所以測試資料改為：取消仍有效的預約、封存學員、刪除通知
 async function cleanup() {
+  // 優先時段設定通知（K 區塊）沒有學員 / 預約可對應 → 只刪本次執行期間產生的，避免誤刪真實設定紀錄
+  const { data: pn } = await svc.from('notifications').select('id').eq('metadata->>event_type', 'priority_slots.update').gte('created_at', RUN_START);
+  const pids = (pn ?? []).map((n: any) => n.id);
+  for (let i = 0; i < pids.length; i += 40) {
+    await svc.from('notification_reads').delete().in('notification_id', pids.slice(i, i + 40));
+    await svc.from('notifications').delete().in('id', pids.slice(i, i + 40));
+  }
   const { data: ss } = await svc.from('students').select('id').like('name', `${PREFIX}%`);
   const allIds = (ss ?? []).map((s: any) => s.id);
   if (!allIds.length) return;
@@ -210,6 +217,28 @@ async function main() {
   await t('購課堂數 0 / 負數應失敗', async () => {
     await bad(alan, 'rpc_purchase_credits', { p_student_id: s1, p_credits: 0 });
     await bad(alan, 'rpc_purchase_credits', { p_student_id: s1, p_credits: -2 });
+  });
+  await t('體驗學員任何一次購課即轉正式（0020）；正式學員購課維持正式', async () => {
+    const st = async (sid: string) =>
+      (await svc.from('students').select('student_type').eq('id', sid).single()).data!.student_type as string;
+    const tr = await mk(alan, 'B體驗轉正', 1, undefined, { p_type: 'trial' });
+    eq(await st(tr), 'trial', '建檔後應為 trial');
+    // 失敗的購課（堂數 0）不應轉換
+    await bad(alan, 'rpc_purchase_credits', { p_student_id: tr, p_credits: 0 });
+    eq(await st(tr), 'trial', '購課失敗不應轉正式');
+    const r = await ok<any>(alan, 'rpc_purchase_credits', { p_student_id: tr, p_credits: 1, p_price: 500 });
+    eq(r.promoted_to_formal, true, 'promoted_to_formal');
+    eq(await st(tr), 'formal', '購課後應為 formal');
+    eq(await credits(tr), 2, '堂數');
+    const a = await svc.from('audit_log').select('id').eq('student_id', tr).eq('event_type', 'student_promoted');
+    eq((a.data ?? []).length, 1, 'student_promoted 稽核列數');
+    // 再購一次：已是正式，不重複轉換 / 不重複寫稽核
+    const r2 = await ok<any>(alan, 'rpc_purchase_credits', { p_student_id: tr, p_credits: 1 });
+    eq(r2.promoted_to_formal, false, '第二次購課不應再轉換');
+    const a2 = await svc.from('audit_log').select('id').eq('student_id', tr).eq('event_type', 'student_promoted');
+    eq((a2.data ?? []).length, 1, '稽核列不應重複');
+    // 原本就是正式的學員
+    eq(await st(s1), 'formal', 's1 應維持 formal');
   });
   await t('調整堂數：老師 42501；管理員 -1 成功並寫 audit_log', async () => {
     await bad(alan, 'rpc_adjust_credits', { p_student_id: s1, p_delta: 1, p_note: 'x' }, '42501');

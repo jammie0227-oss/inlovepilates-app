@@ -53,7 +53,7 @@ export default function Tab5RulesAndAudit({
   const [noticeCardOpen, setNoticeCardOpen] = useState(true);
   const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({});
   const [expandedReviews, setExpandedReviews] = useState<Record<string, boolean>>({});
-  const [priorityOpen, setPriorityOpen] = useState(false);
+  const [priorityOpen, setPriorityOpen] = useState(true);
   const [isEditingRules, setIsEditingRules] = useState(false);
   const [rulesDraft, setRulesDraft] = useState(studioRules || '');
   // 價目表（管理員可調整，其他老師僅顯示）
